@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -100,6 +101,7 @@ type DailySnapshot struct {
 	Positions  []Position
 	OpenOrders []OpenOrder
 	History    DailyHistory
+	News       DailyNews
 }
 
 type CycleOutcome string
@@ -143,6 +145,7 @@ func NewDailyCycle(broker Broker, policy DecisionPolicy, marketData MarketData, 
 }
 
 func (c *DailyCycle) Run(ctx context.Context) (CycleResult, error) {
+	slog.InfoContext(ctx, "analysis stage", "stage", "account_snapshot", "symbol", c.symbol)
 	clock, err := c.broker.Clock(ctx)
 	if err != nil {
 		return CycleResult{}, fmt.Errorf("get market clock: %w", err)
@@ -181,6 +184,7 @@ func (c *DailyCycle) Run(ctx context.Context) (CycleResult, error) {
 	// Open orders remain visible to read-only policies. Execution is disabled;
 	// a future execution gate must independently handle pending exposure.
 
+	slog.InfoContext(ctx, "analysis stage", "stage", "market_history", "symbol", c.symbol)
 	req, err := newHistoryRequest(c.symbol, clock.Timestamp)
 	if err != nil {
 		return CycleResult{}, err
@@ -195,6 +199,19 @@ func (c *DailyCycle) Run(ctx context.Context) (CycleResult, error) {
 	}
 	result.Snapshot.History = DailyHistory{Symbol: c.symbol, Feed: dailyHistoryFeed, Adjustment: dailyHistoryAdjustment, Bars: bars}
 
+	slog.InfoContext(ctx, "market history ready", "symbol", c.symbol, "bars", len(bars))
+	slog.InfoContext(ctx, "analysis stage", "stage", "news", "symbol", c.symbol)
+	newsReq := NewsRequest{Symbol: c.symbol, Start: clock.Timestamp.Truncate(time.Second).Add(-24 * time.Hour), End: clock.Timestamp.Truncate(time.Second)}
+	news, err := c.marketData.News(ctx, newsReq)
+	if err != nil {
+		return CycleResult{}, fmt.Errorf("get news: %w", err)
+	}
+	result.Snapshot.News, err = validateNews(newsReq, news)
+	if err != nil {
+		return CycleResult{}, fmt.Errorf("validate news: %w", err)
+	}
+	slog.InfoContext(ctx, "news ready", "symbol", c.symbol, "articles", len(result.Snapshot.News.Articles), "limited", result.Snapshot.News.Limited)
+	slog.InfoContext(ctx, "analysis stage", "stage", "decision", "symbol", c.symbol)
 	decision, err := c.policy.Decide(ctx, result.Snapshot)
 	if err != nil {
 		return CycleResult{}, fmt.Errorf("make trading decision: %w", err)

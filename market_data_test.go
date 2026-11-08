@@ -12,6 +12,9 @@ import (
 var testClockTime = time.Date(2026, 10, 30, 15, 0, 0, 0, time.UTC)
 
 type fakeMarketData struct {
+	news         []NewsArticle
+	newsFailure  error
+	newsCalls    int
 	calls        int
 	request      HistoryRequest
 	failure      error
@@ -188,4 +191,9 @@ func TestCycleRequestsHistoryUsingBrokerClock(t *testing.T) {
 	if history.Symbol != "BRK.B" || history.Feed != "iex" || history.Adjustment != "split" || len(history.Bars) != 20 || !history.Bars[0].Timestamp.Before(history.Bars[19].Timestamp) || !result.DryRun {
 		t.Fatalf("result=%v", result)
 	}
+}
+
+func (f *fakeMarketData) News(_ context.Context, req NewsRequest) ([]NewsArticle, error) {
+	f.newsCalls++
+	return f.news, f.newsFailure
 }

@@ -8,9 +8,11 @@ The project is also a way to learn trading systems and AI-assisted development.
 
 ## Direction and Current Capabilities
 
-The long-term direction is continuous server operation, a dashboard showing current account status, and an automated daily trading cycle. These goals do not imply that those capabilities are implemented.
+The long-term direction is continuous server operation with periodic data collection, daily analysis, automated trade execution, and a dashboard showing current account status. These goals do not imply that those capabilities are implemented.
 
-See [README.md](README.md) for current capabilities, setup, and limitations.
+Deploy and verify the analysis-only application on a server before implementing trade execution. Keep order submission disabled throughout the deployment milestone.
+
+See [Project direction](README.md#project-direction) for the intended milestone sequence and unresolved choices, and the rest of the README for current capabilities, setup, and limitations.
 
 Do not assume the final architecture, trading strategy, or package structure. Distinguish documented decisions from proposals and unresolved choices.
 

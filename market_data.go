@@ -35,6 +35,7 @@ type DailyHistory struct {
 }
 
 type MarketData interface {
+	NewsSource
 	DailyBars(context.Context, HistoryRequest) ([]DailyBar, error) // Newest first.
 	QuoteSource
 }

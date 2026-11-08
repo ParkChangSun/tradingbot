@@ -132,7 +132,7 @@ func validateJournalRecord(r RecommendationRecord) error {
 	id, err := hex.DecodeString(r.ID)
 	// Keep pre-planner recommendations readable; their original context and
 	// validation messages are historical facts, not the current program policy.
-	knownPrompt := r.PromptVersion == "loss-aware-v1" || r.PromptVersion == promptVersion
+	knownPrompt := r.PromptVersion == "loss-aware-v1" || r.PromptVersion == "loss-aware-v2" || r.PromptVersion == promptVersion
 	if err != nil || len(id) != 16 || r.Version != 1 || r.CreatedAt.IsZero() || r.AccountID == "" || r.Symbol == "" || r.Input.Symbol != r.Symbol || r.Input.Snapshot.Account.ID != r.AccountID || r.Model != approvedModel || !knownPrompt {
 		return fmt.Errorf("corrupt or unsupported recommendation journal record")
 	}

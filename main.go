@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -46,7 +49,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if err := run(context.Background(), os.Stdout, broker, policy, marketData, config.TradingSymbol, config.PlannerLimits); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runContinuously(ctx, 24*time.Hour, func(ctx context.Context) error {
+		return run(ctx, os.Stdout, broker, policy, marketData, config.TradingSymbol, config.PlannerLimits)
+	}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -64,7 +71,9 @@ func run(ctx context.Context, w io.Writer, broker Broker, policy DecisionPolicy,
 	if err != nil {
 		return err
 	}
+	slog.InfoContext(ctx, "analysis stage", "stage", "order_preview", "symbol", symbol)
 	plan, planErr := refreshOrderPlan(ctx, broker, marketData, result.Decision, cycle.symbol, result.Snapshot.Account.ID, limits)
+	slog.InfoContext(ctx, "analysis result", "symbol", symbol, "outcome", result.Outcome, "action", result.Decision.Action, "plan", plan.Status, "record_id", result.Decision.RecordID, "execution", "disabled")
 
 	historySummary := "history=skipped"
 	if history := result.Snapshot.History; len(history.Bars) > 0 {

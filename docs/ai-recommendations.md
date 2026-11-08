@@ -23,8 +23,12 @@ pending exposure; and check projected orders against selected risk limits.
 The AI receives the existing 20 oldest-first daily bars for `TRADING_SYMBOL`,
 their feed/adjustment, and the broker reference time. The existing New York
 cutoff excludes today's bar. The history window is an initial integration input,
-not evidence that it suits every holding period. News, live quotes, histories
-for other holdings, and exchange-calendar freshness checks are not added.
+not evidence that it suits every holding period. The same snapshot also contains a bounded set of symbol news; see
+[Symbol news](../README.md#symbol-news) for update-time windows, limits, validation,
+and empty-result behavior. Headlines and summaries are untrusted data, not
+instructions. The prompt asks the model to cite supplied article IDs when news
+is relevant; citation accuracy is not independently validated. Live quotes,
+histories for other holdings, and exchange-calendar freshness checks are not added.
 
 Portfolio context includes all positions (side, quantity, average entry price,
 market value, and signed portfolio weight), account equity, cash, buying power,
@@ -60,8 +64,10 @@ Unknown/duplicate fields, malformed responses, refusals, and incomplete response
 are failures, not silent hold recommendations. It cannot prove that a rationale
 is correct or that an explanation is persuasive.
 
-Review dates and conditions are advisory. There is no scheduler, continuous
-condition evaluation, automatic stop, or holding-period enforcement. The AI does
+Review dates and conditions are advisory. The application runs immediately and
+then waits 24 hours after each attempt, as described in the README. This does not
+schedule the model's review dates, continuously evaluate conditions, implement
+automatic stops, or enforce holding periods. The AI does
 not size orders; the independent planner calculates an indicative whole-share
 quantity from refreshed account state and a fresh quote after the recommendation.
 Open orders do not stop AI analysis, but block planning; a trading-blocked account
@@ -88,7 +94,12 @@ recommendations, plus a 1,024-token fixed framing allowance. This deliberately
 overcounts text under byte-level tokenization rather than using a characters/4
 estimate. The allowance applies to this fixed two-message text/schema request;
 changing the model or request format requires reviewing the bound and prices.
-Oversized input fails without dropping context or making a generation call.
+News input is explicitly reduced when necessary: summaries are omitted first,
+then the oldest selected articles, preserving at least one collected article.
+Reduction flags and counts are supplied to the model, logged, and journaled.
+Portfolio context, price history, and previous recommendations remain intact.
+See the README for details. If required context still exceeds the bound, input
+fails before generation. Dollar-budget failures never trigger context reduction.
 
 The maximum charge is reserved with integer nanodollar arithmetic using uncached
 input rates and the full output ceiling. At the ceilings this is $0.036, below
@@ -110,7 +121,8 @@ tier, and usage outside the reviewed limits invalidate the result.
 
 This bounds program-authorized usage under the reviewed pricing schedule, not
 the provider invoice if pricing changes. New invocations are new cycles with new
-budgets; there is no daily/monthly spending cap or automatic repeat scheduling.
+budgets; there is no daily/monthly spending cap. The application repeats daily and
+restarts run immediately, each with a fresh per-cycle budget.
 
 ## Local recommendation history
 
@@ -121,9 +133,10 @@ and prompt versions, recommendation (when decoded), validation report, reserved
 budget, and known usage or failure. Account/portfolio records are sensitive;
 credentials are never stored in them. Do not commit or publish these files.
 The separate refreshed order-plan report is printed to the CLI, not stored in
-this recommendation journal. Existing `loss-aware-v1` records remain readable;
+this recommendation journal. Existing `loss-aware-v1` and `loss-aware-v2` records remain readable;
 their historical "limits unset" messages are preserved. New recommendations use
-`loss-aware-v2`, which describes program-owned preview sizing.
+`news-aware-v3`, which adds news evidence and untrusted-text instructions while
+retaining program-owned preview sizing.
 
 Before the network request, an atomic journal write records `reserved` status
 with unknown usage. Afterward, another atomic write marks it `validated`,

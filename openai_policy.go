@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -95,15 +96,53 @@ func (p *OpenAIPolicy) requestBody(input RecommendationContext) ([]byte, int64, 
 	return body, upper, reserved, err
 }
 
+// Preserve portfolio/history context and at least one article. Reductions only
+// address the input ceiling; a low dollar budget remains an explicit failure.
+// Return the exact prepared context so the journal matches the generation input.
+func (p *OpenAIPolicy) prepareRequest(input RecommendationContext) (RecommendationContext, []byte, int64, int64, error) {
+	input.Snapshot.News.Articles = append([]NewsArticle{}, input.Snapshot.News.Articles...)
+	defer func() {
+		if input.Snapshot.News.SummariesOmitted || input.Snapshot.News.OmittedArticles > 0 {
+			slog.Info("AI news input reduced", "summaries_omitted", input.Snapshot.News.SummariesOmitted, "omitted_articles", input.Snapshot.News.OmittedArticles, "articles", len(input.Snapshot.News.Articles))
+		}
+	}()
+	for {
+		body, upper, reserved, err := p.requestBody(input)
+		if err == nil || !errors.Is(err, ErrAIBudget) || int64(len(body)) <= maxAIInputTokens-aiFramingTokenAllowance {
+			return input, body, upper, reserved, err
+		}
+		news := &input.Snapshot.News
+		if !news.SummariesOmitted {
+			changed := false
+			for i := range news.Articles {
+				if news.Articles[i].Summary != "" {
+					news.Articles[i].Summary = ""
+					changed = true
+				}
+			}
+			if changed {
+				news.SummariesOmitted = true
+				continue
+			}
+		}
+		if len(news.Articles) <= 1 {
+			return input, body, upper, reserved, err
+		}
+		news.Articles = news.Articles[:len(news.Articles)-1]
+		news.OmittedArticles++
+		news.Limited = true
+	}
+}
+
 func reserveAICost(requestBytes, budget int64) (int64, int64, error) {
 	// Bound before addition/multiplication so arbitrary inputs cannot overflow.
 	if requestBytes < 0 || requestBytes > maxAIInputTokens-aiFramingTokenAllowance {
-		return 0, 0, ErrAIBudget
+		return 0, 0, fmt.Errorf("%w: input bound: request_bytes=%d maximum_request_bytes=%d framing_allowance=%d", ErrAIBudget, requestBytes, maxAIInputTokens-aiFramingTokenAllowance, aiFramingTokenAllowance)
 	}
 	upper := requestBytes + aiFramingTokenAllowance
 	reserved := upper*inputTokenNanodollars + maxAIOutputTokens*outputTokenNanodollars
 	if reserved > budget {
-		return upper, reserved, ErrAIBudget
+		return upper, reserved, fmt.Errorf("%w: spending bound: reserved_nanodollars=%d budget_nanodollars=%d", ErrAIBudget, reserved, budget)
 	}
 	return upper, reserved, nil
 }
@@ -124,10 +163,11 @@ func (p *OpenAIPolicy) Decide(ctx context.Context, snapshot DailySnapshot) (Deci
 	if err != nil {
 		return Decision{}, err
 	}
-	body, upper, reserved, err := p.requestBody(input)
+	input, body, upper, reserved, err := p.prepareRequest(input)
 	if err != nil {
 		return Decision{}, err
 	}
+	slog.InfoContext(ctx, "AI input prepared", "request_bytes", len(body), "input_token_upper_bound", upper, "reserved_nanodollars", reserved, "budget_nanodollars", p.budgetNanodollars)
 	id, err := newRecordID()
 	if err != nil {
 		return Decision{}, err
