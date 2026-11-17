@@ -19,8 +19,9 @@ The intended sequence is:
 2. **Server deployment:** deploy the analysis-only application and verify startup
    analysis, daily repetition, persistent recommendation journals, accessible
    logs, graceful shutdown, and automatic restart after process failure or server
-   reboot. Docker is the intended deployment approach; packaging and server
-   configuration are not implemented yet. Order submission remains disabled
+   reboot. Docker packaging and local verification instructions are available in the
+   [Docker operating guide](docs/docker.md); server deployment and verification
+   remain outstanding. Order submission remains disabled
    throughout this milestone.
 3. **Trade execution after deployment:** implement automatic order submission
    after the analysis service has been deployed and its operation verified.
@@ -159,8 +160,9 @@ so buy and sell orders cannot be sent. Open orders are visible to read-only
 analysis, but any refreshed open order blocks the dry-run planner. Pending
 exposure handling remains a separate prerequisite to future execution.
 
-Docker packaging, external notifications, order execution, and
-strategy-performance evaluation remain outside the current scope.
+See the [Docker operating guide](docs/docker.md) for container setup, persistent
+history, and local checks. Server deployment, external notifications, order
+execution, and strategy-performance evaluation remain outside the current scope.
 
 ## Symbol news
 

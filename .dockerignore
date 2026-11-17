@@ -1,0 +1,7 @@
+# Only Go build inputs enter the build context; excludes credentials and journals.
+*
+!go.mod
+!go.sum
+!*.go
+!Dockerfile
+!.dockerignore
