@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/park/tradingbot/internal/analysis"
 )
 
 func captureLogs(t *testing.T) *bytes.Buffer {
@@ -69,7 +71,7 @@ func TestScheduledCancellation(t *testing.T) {
 func TestAnalysisProgressLogs(t *testing.T) {
 	logs := captureLogs(t)
 	var output bytes.Buffer
-	if err := run(context.Background(), &output, &fakeBroker{}, HoldPolicy{}, &fakeMarketData{}, "AAPL", defaultPlannerLimits()); err != nil {
+	if err := run(context.Background(), &output, &fakeBroker{}, analysis.HoldPolicy{}, &fakeMarketData{}, "AAPL", analysis.DefaultPlannerLimits()); err != nil {
 		t.Fatal(err)
 	}
 	for _, stage := range []string{"account_snapshot", "market_history", "news ready", "articles=0", "decision", "order_preview"} {

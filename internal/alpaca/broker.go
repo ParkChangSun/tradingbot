@@ -1,37 +1,32 @@
-package main
+package alpaca
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/alpacahq/alpaca-trade-api-go/v3/alpaca"
+	"github.com/park/tradingbot/internal/analysis"
 	"github.com/shopspring/decimal"
 )
 
-const (
-	alpacaPaperAPIBaseURL = "https://paper-api.alpaca.markets"
-	maxAlpacaResponseSize = 4 << 20
-)
+const alpacaPaperAPIBaseURL = "https://paper-api.alpaca.markets"
 
-type AlpacaBroker struct {
+type Broker struct {
 	baseURL   string
 	apiKey    string
 	apiSecret string
 	client    *http.Client
 }
 
-func NewAlpacaBroker(apiKey, apiSecret string, client *http.Client) (*AlpacaBroker, error) {
-	return newAlpacaBroker(alpacaPaperAPIBaseURL, apiKey, apiSecret, client)
+func NewBroker(apiKey, apiSecret string, client *http.Client) (*Broker, error) {
+	return newBroker(alpacaPaperAPIBaseURL, apiKey, apiSecret, client)
 }
 
-func newAlpacaBroker(baseURL, apiKey, apiSecret string, client *http.Client) (*AlpacaBroker, error) {
+func newBroker(baseURL, apiKey, apiSecret string, client *http.Client) (*Broker, error) {
 	parsedURL, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" || parsedURL.User != nil {
 		return nil, fmt.Errorf("invalid Alpaca API base URL")
@@ -48,7 +43,7 @@ func newAlpacaBroker(baseURL, apiKey, apiSecret string, client *http.Client) (*A
 		return nil, fmt.Errorf("HTTP client is required")
 	}
 
-	return &AlpacaBroker{
+	return &Broker{
 		baseURL:   strings.TrimRight(parsedURL.String(), "/"),
 		apiKey:    apiKey,
 		apiSecret: apiSecret,
@@ -56,13 +51,13 @@ func newAlpacaBroker(baseURL, apiKey, apiSecret string, client *http.Client) (*A
 	}, nil
 }
 
-func (b *AlpacaBroker) Clock(ctx context.Context) (MarketClock, error) {
+func (b *Broker) Clock(ctx context.Context) (analysis.MarketClock, error) {
 	response, err := callAlpaca(b, ctx, func(client *alpaca.Client) (*alpaca.Clock, error) { return client.GetClock() })
 	if err != nil {
-		return MarketClock{}, err
+		return analysis.MarketClock{}, err
 	}
 
-	return MarketClock{
+	return analysis.MarketClock{
 		Timestamp: response.Timestamp,
 		IsOpen:    response.IsOpen,
 		NextOpen:  response.NextOpen,
@@ -70,13 +65,13 @@ func (b *AlpacaBroker) Clock(ctx context.Context) (MarketClock, error) {
 	}, nil
 }
 
-func (b *AlpacaBroker) Account(ctx context.Context) (AccountSnapshot, error) {
+func (b *Broker) Account(ctx context.Context) (analysis.AccountSnapshot, error) {
 	response, err := callAlpaca(b, ctx, func(client *alpaca.Client) (*alpaca.Account, error) { return client.GetAccount() })
 	if err != nil {
-		return AccountSnapshot{}, err
+		return analysis.AccountSnapshot{}, err
 	}
 
-	return AccountSnapshot{
+	return analysis.AccountSnapshot{
 		ID:             response.ID,
 		Status:         response.Status,
 		Currency:       response.Currency,
@@ -87,15 +82,15 @@ func (b *AlpacaBroker) Account(ctx context.Context) (AccountSnapshot, error) {
 	}, nil
 }
 
-func (b *AlpacaBroker) Positions(ctx context.Context) ([]Position, error) {
+func (b *Broker) Positions(ctx context.Context) ([]analysis.Position, error) {
 	response, err := callAlpaca(b, ctx, func(client *alpaca.Client) ([]alpaca.Position, error) { return client.GetPositions() })
 	if err != nil {
 		return nil, err
 	}
 
-	positions := make([]Position, len(response))
+	positions := make([]analysis.Position, len(response))
 	for i, position := range response {
-		positions[i] = Position{
+		positions[i] = analysis.Position{
 			AssetID:           position.AssetID,
 			Symbol:            position.Symbol,
 			AssetClass:        string(position.AssetClass),
@@ -108,7 +103,7 @@ func (b *AlpacaBroker) Positions(ctx context.Context) ([]Position, error) {
 	return positions, nil
 }
 
-func (b *AlpacaBroker) OpenOrders(ctx context.Context) ([]OpenOrder, error) {
+func (b *Broker) OpenOrders(ctx context.Context) ([]analysis.OpenOrder, error) {
 	response, err := callAlpaca(b, ctx, func(client *alpaca.Client) ([]alpaca.Order, error) {
 		return client.GetOrders(alpaca.GetOrdersRequest{Status: "open", Limit: 500, Direction: "asc"})
 	})
@@ -116,9 +111,9 @@ func (b *AlpacaBroker) OpenOrders(ctx context.Context) ([]OpenOrder, error) {
 		return nil, err
 	}
 
-	orders := make([]OpenOrder, len(response))
+	orders := make([]analysis.OpenOrder, len(response))
 	for i, order := range response {
-		orders[i] = OpenOrder{
+		orders[i] = analysis.OpenOrder{
 			ID:            order.ID,
 			ClientOrderID: order.ClientOrderID,
 			Symbol:        order.Symbol,
@@ -134,7 +129,7 @@ func (b *AlpacaBroker) OpenOrders(ctx context.Context) ([]OpenOrder, error) {
 
 // callAlpaca uses a per-call client so context and response metadata never leak
 // between concurrent broker calls. The caller's HTTP client is copied, not mutated.
-func callAlpaca[T any](b *AlpacaBroker, ctx context.Context, call func(*alpaca.Client) (T, error)) (T, error) {
+func callAlpaca[T any](b *Broker, ctx context.Context, call func(*alpaca.Client) (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -163,74 +158,6 @@ func callAlpaca[T any](b *AlpacaBroker, ctx context.Context, call func(*alpaca.C
 		return zero, fmt.Errorf("Alpaca request failed: %w", err)
 	}
 	return result, nil
-}
-
-type alpacaTransport struct {
-	ctx               context.Context
-	base              http.RoundTripper
-	apiKey, apiSecret string
-	requestID         *string
-}
-
-func (t alpacaTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	*t.requestID = ""
-	if err := t.ctx.Err(); err != nil {
-		return nil, err
-	}
-	// Keep the HTTP client's timeout context while adding caller cancellation.
-	ctx, cancel := context.WithCancel(request.Context())
-	stop := context.AfterFunc(t.ctx, cancel)
-	cleanup := func() { stop(); cancel() }
-	request = request.Clone(ctx)
-	// The SDK can load OAuth from the environment. Preserve this application's
-	// explicit API-key authentication even when that unrelated variable is set.
-	request.Header.Del("Authorization")
-	request.Header.Set("APCA-API-KEY-ID", t.apiKey)
-	request.Header.Set("APCA-API-SECRET-KEY", t.apiSecret)
-	request.Header.Set("Accept", "application/json")
-	response, err := t.base.RoundTrip(request)
-	if err != nil {
-		cleanup()
-		return nil, err
-	}
-	*t.requestID = response.Header.Get("X-Request-ID")
-	// Buffer a bounded decoded body and close it here: the market-data SDK does
-	// not close successful response bodies itself. This also bounds gzip output.
-	defer cleanup()
-	body, err := readAlpacaResponse(response)
-	if err != nil {
-		return nil, err
-	}
-	response.Body = io.NopCloser(bytes.NewReader(body))
-	response.ContentLength = int64(len(body))
-	response.Header.Del("Content-Length")
-	return response, nil
-}
-
-func readAlpacaResponse(response *http.Response) (body []byte, err error) {
-	defer func() {
-		if closeErr := response.Body.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("close Alpaca response: %w", closeErr))
-		}
-	}()
-	var reader io.Reader = response.Body
-	if response.Header.Get("Content-Encoding") == "gzip" {
-		decoded, decodeErr := gzip.NewReader(response.Body)
-		if decodeErr != nil {
-			return nil, fmt.Errorf("decode Alpaca response: %w", decodeErr)
-		}
-		defer decoded.Close() // gzip.Reader.Close does not close the underlying body.
-		reader = decoded
-		response.Header.Del("Content-Encoding")
-	}
-	body, err = io.ReadAll(io.LimitReader(reader, maxAlpacaResponseSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("read Alpaca response: %w", err)
-	}
-	if len(body) > maxAlpacaResponseSize {
-		return nil, fmt.Errorf("Alpaca response exceeds %d bytes", maxAlpacaResponseSize)
-	}
-	return body, nil
 }
 
 func optionalDecimal(value *decimal.Decimal) string {

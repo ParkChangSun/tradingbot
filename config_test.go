@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/park/tradingbot/internal/recommendation"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -85,7 +87,7 @@ func TestAIConfigDefaultsAndExplicitOptIn(t *testing.T) {
 	t.Setenv("OPENAI_MODEL", "")
 	t.Setenv("OPENAI_CYCLE_BUDGET_USD", "")
 	c, err := loadConfig()
-	if err != nil || c.DecisionPolicy != "hold" || c.OpenAIModel != approvedModel || c.CycleBudgetNanodollars != 50000000 || c.RecommendationDirectory != ".tradingbot-recommendations" {
+	if err != nil || c.DecisionPolicy != "hold" || c.OpenAIModel != recommendation.ApprovedModel || c.CycleBudgetNanodollars != 50000000 || c.RecommendationDirectory != ".tradingbot-recommendations" {
 		t.Fatalf("defaults error=%v", err)
 	}
 	t.Setenv("DECISION_POLICY", "openai")
@@ -102,7 +104,7 @@ func TestAIConfigDefaultsAndExplicitOptIn(t *testing.T) {
 	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "pricing") {
 		t.Fatal("unknown model accepted")
 	}
-	t.Setenv("OPENAI_MODEL", approvedModel)
+	t.Setenv("OPENAI_MODEL", recommendation.ApprovedModel)
 	t.Setenv("OPENAI_CYCLE_BUDGET_USD", "bad-budget")
 	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "OPENAI_CYCLE_BUDGET_USD") {
 		t.Fatal("invalid budget accepted")

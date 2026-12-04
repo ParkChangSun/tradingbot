@@ -1,4 +1,4 @@
-package main
+package alpaca
 
 import (
 	"context"
@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/alpacahq/alpaca-trade-api-go/v3/alpaca"
+	"github.com/park/tradingbot/internal/analysis"
 )
 
 func TestNewAlpacaBrokerUsesPaperTradingURL(t *testing.T) {
-	broker, err := NewAlpacaBroker("key", "secret", &http.Client{})
+	broker, err := NewBroker("key", "secret", &http.Client{})
 	if err != nil {
-		t.Fatalf("NewAlpacaBroker returned error: %v", err)
+		t.Fatalf("NewBroker returned error: %v", err)
 	}
 	if broker.baseURL != alpacaPaperAPIBaseURL {
 		t.Errorf("baseURL = %q, want %q", broker.baseURL, alpacaPaperAPIBaseURL)
@@ -44,9 +45,9 @@ func TestNewAlpacaBrokerValidatesConfiguration(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := newAlpacaBroker(tt.baseURL, tt.apiKey, tt.apiSecret, tt.client)
+			_, err := newBroker(tt.baseURL, tt.apiKey, tt.apiSecret, tt.client)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("NewAlpacaBroker error = %v, want containing %q", err, tt.want)
+				t.Fatalf("NewBroker error = %v, want containing %q", err, tt.want)
 			}
 		})
 	}
@@ -86,9 +87,9 @@ func TestAlpacaBrokerRetrievesDailySnapshots(t *testing.T) {
 		return httpResponse(http.StatusOK, body), nil
 	})}
 
-	broker, err := newAlpacaBroker("https://paper.test/", apiKey, apiSecret, client)
+	broker, err := newBroker("https://paper.test/", apiKey, apiSecret, client)
 	if err != nil {
-		t.Fatalf("NewAlpacaBroker returned error: %v", err)
+		t.Fatalf("NewBroker returned error: %v", err)
 	}
 	ctx := context.Background()
 
@@ -104,7 +105,7 @@ func TestAlpacaBrokerRetrievesDailySnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Account returned error: %v", err)
 	}
-	wantAccount := AccountSnapshot{
+	wantAccount := analysis.AccountSnapshot{
 		ID: "account-1", Status: "ACTIVE", Currency: "USD",
 		BuyingPower: "25000.5", Equity: "20000.25", Cash: "5000.25",
 	}
@@ -116,7 +117,7 @@ func TestAlpacaBrokerRetrievesDailySnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Positions returned error: %v", err)
 	}
-	wantPositions := []Position{{
+	wantPositions := []analysis.Position{{
 		AssetID: "asset-1", Symbol: "AAPL", AssetClass: "us_equity",
 		Quantity: "2", Side: "long", MarketValue: "450", AverageEntryPrice: "200.5",
 	}}
@@ -151,9 +152,9 @@ func TestAlpacaBrokerReportsAPIErrorWithoutCredentials(t *testing.T) {
 		return response, nil
 	})}
 
-	broker, err := newAlpacaBroker("https://paper.test", "key", secret, client)
+	broker, err := newBroker("https://paper.test", "key", secret, client)
 	if err != nil {
-		t.Fatalf("NewAlpacaBroker returned error: %v", err)
+		t.Fatalf("NewBroker returned error: %v", err)
 	}
 	_, err = broker.Account(context.Background())
 	if err == nil {
@@ -178,9 +179,9 @@ func TestAlpacaBrokerReportsMalformedResponse(t *testing.T) {
 		return httpResponse(http.StatusOK, `{"broken"`), nil
 	})}
 
-	broker, err := newAlpacaBroker("https://paper.test", "key", "secret", client)
+	broker, err := newBroker("https://paper.test", "key", "secret", client)
 	if err != nil {
-		t.Fatalf("NewAlpacaBroker returned error: %v", err)
+		t.Fatalf("NewBroker returned error: %v", err)
 	}
 	_, err = broker.Clock(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "Alpaca request failed") {
@@ -193,9 +194,9 @@ func TestAlpacaBrokerHonorsCanceledContext(t *testing.T) {
 		return nil, r.Context().Err()
 	})}
 
-	broker, err := newAlpacaBroker("https://paper.test", "key", "secret", client)
+	broker, err := newBroker("https://paper.test", "key", "secret", client)
 	if err != nil {
-		t.Fatalf("NewAlpacaBroker returned error: %v", err)
+		t.Fatalf("NewBroker returned error: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -230,7 +231,7 @@ func TestAlpacaBrokerPreservesPaperAndKeyAuthentication(t *testing.T) {
 		}
 		return httpResponse(200, `{}`), nil
 	})}
-	broker, err := NewAlpacaBroker("key", "secret", client)
+	broker, err := NewBroker("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestAlpacaBrokerDoesNotRetryRateLimits(t *testing.T) {
 		attempts++
 		return httpResponse(429, `{"code":42910000,"message":"rate limit exceeded"}`), nil
 	})}
-	broker, err := NewAlpacaBroker("key", "secret", client)
+	broker, err := NewBroker("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +264,7 @@ func TestAlpacaBrokerCancelsInFlightRequest(t *testing.T) {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
-	broker, err := NewAlpacaBroker("key", "secret", client)
+	broker, err := NewBroker("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +279,7 @@ func TestAlpacaBrokerPreservesHTTPTimeout(t *testing.T) {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
-	broker, err := NewAlpacaBroker("key", "secret", client)
+	broker, err := NewBroker("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func TestAlpacaBrokerHandlesNullDecimals(t *testing.T) {
 		}
 		return httpResponse(200, `[{"qty":null,"notional":"100"}]`), nil
 	})}
-	broker, err := NewAlpacaBroker("key", "secret", client)
+	broker, err := NewBroker("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +320,7 @@ func TestAlpacaBrokerLimitsResponseSize(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return httpResponse(200, `{"id":"`+strings.Repeat("x", maxAlpacaResponseSize)+`"}`), nil
 	})}
-	broker, err := NewAlpacaBroker("key", "secret", client)
+	broker, err := NewBroker("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +336,7 @@ func TestAlpacaBrokerPreservesCallerDeadline(t *testing.T) {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
-	broker, err := NewAlpacaBroker("key", "secret", client)
+	broker, err := NewBroker("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package main
+package recommendation
 
 import (
 	"context"
@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/park/tradingbot/internal/analysis"
 )
 
-func journalRecord(t *testing.T, snapshot DailySnapshot, d Decision) RecommendationRecord {
+func journalRecord(t *testing.T, snapshot analysis.DailySnapshot, d analysis.Decision) RecommendationRecord {
 	t.Helper()
 	id, err := newRecordID()
 	if err != nil {
@@ -21,16 +23,16 @@ func journalRecord(t *testing.T, snapshot DailySnapshot, d Decision) Recommendat
 	if err != nil {
 		t.Fatal(err)
 	}
-	return RecommendationRecord{Version: 1, ID: id, CreatedAt: time.Now().UTC(), AccountID: snapshot.Account.ID, Symbol: snapshot.History.Symbol, Model: approvedModel, PromptVersion: promptVersion, Input: input, Status: "validated", Recommendation: &d,
-		Validation: executionDisabled("valid", snapshot), BudgetNanodollars: defaultCycleBudgetNanodollars, ReservedNanodollars: 36000000, InputTokenUpperBound: 12000, Usage: &TokenUsage{InputTokens: 1000, OutputTokens: 500, CostUpperNanodollars: 3000000}}
+	return RecommendationRecord{Version: 1, ID: id, CreatedAt: time.Now().UTC(), AccountID: snapshot.Account.ID, Symbol: snapshot.History.Symbol, Model: ApprovedModel, PromptVersion: promptVersion, Input: input, Status: "validated", Recommendation: &d,
+		Validation: ExecutionDisabled("valid", snapshot), BudgetNanodollars: DefaultCycleBudgetNanodollars, ReservedNanodollars: 36000000, InputTokenUpperBound: 12000, Usage: &analysis.TokenUsage{InputTokens: 1000, OutputTokens: 500, CostUpperNanodollars: 3000000}}
 }
 
 func TestRecommendationValidation(t *testing.T) {
-	input, err := buildRecommendationContext(aiSnapshot(t), map[string]*PreviousRecommendation{"AAPL": nil, "MSFT": nil})
+	input, err := buildRecommendationContext(aiSnapshot(), map[string]*PreviousRecommendation{"AAPL": nil, "MSFT": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range []DecisionAction{DecisionBuy, DecisionSell, DecisionHold} {
+	for _, action := range []analysis.DecisionAction{analysis.DecisionBuy, analysis.DecisionSell, analysis.DecisionHold} {
 		d := aiDecision()
 		d.Action = action
 		if err := validateRecommendation(d, input); err != nil {
@@ -39,21 +41,21 @@ func TestRecommendationValidation(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name   string
-		change func(*Decision)
+		change func(*analysis.Decision)
 		want   string
 	}{
-		{"wrong symbol", func(d *Decision) { d.Symbol = "MSFT" }, "symbol"},
-		{"unknown action", func(d *Decision) { d.Action = "trade" }, "action"},
-		{"empty rationale", func(d *Decision) { d.Rationale = " " }, "rationale"},
-		{"missing holding period", func(d *Decision) { d.ExpectedHoldingSessions = nil }, "holding"},
-		{"zero holding period", func(d *Decision) { n := 0; d.ExpectedHoldingSessions = &n }, "positive"},
-		{"negative holding period", func(d *Decision) { n := -1; d.ExpectedHoldingSessions = &n }, "positive"},
-		{"missing conditions", func(d *Decision) { d.ReassessmentConditions = nil }, "conditions"},
-		{"blank condition", func(d *Decision) { d.ReassessmentConditions = []string{" "} }, "condition"},
-		{"invalid review date", func(d *Decision) { d.NextReviewDate = "tomorrow" }, "YYYY-MM-DD"},
-		{"same review date", func(d *Decision) { d.NextReviewDate = "2026-10-30" }, "follow"},
-		{"past review date", func(d *Decision) { d.NextReviewDate = "2026-10-29" }, "follow"},
-		{"invented prior reference", func(d *Decision) { id := "invented"; d.PreviousRecommendationID = &id }, "unexpected previous"},
+		{"wrong symbol", func(d *analysis.Decision) { d.Symbol = "MSFT" }, "symbol"},
+		{"unknown action", func(d *analysis.Decision) { d.Action = "trade" }, "action"},
+		{"empty rationale", func(d *analysis.Decision) { d.Rationale = " " }, "rationale"},
+		{"missing holding period", func(d *analysis.Decision) { d.ExpectedHoldingSessions = nil }, "holding"},
+		{"zero holding period", func(d *analysis.Decision) { n := 0; d.ExpectedHoldingSessions = &n }, "positive"},
+		{"negative holding period", func(d *analysis.Decision) { n := -1; d.ExpectedHoldingSessions = &n }, "positive"},
+		{"missing conditions", func(d *analysis.Decision) { d.ReassessmentConditions = nil }, "conditions"},
+		{"blank condition", func(d *analysis.Decision) { d.ReassessmentConditions = []string{" "} }, "condition"},
+		{"invalid review date", func(d *analysis.Decision) { d.NextReviewDate = "tomorrow" }, "YYYY-MM-DD"},
+		{"same review date", func(d *analysis.Decision) { d.NextReviewDate = "2026-10-30" }, "follow"},
+		{"past review date", func(d *analysis.Decision) { d.NextReviewDate = "2026-10-29" }, "follow"},
+		{"invented prior reference", func(d *analysis.Decision) { id := "invented"; d.PreviousRecommendationID = &id }, "unexpected previous"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := aiDecision()
@@ -70,7 +72,7 @@ func TestRecommendationValidation(t *testing.T) {
 	if err := validateRecommendation(d, input); err != nil {
 		t.Fatal(err)
 	}
-	d.Action = DecisionBuy
+	d.Action = analysis.DecisionBuy
 	if err := validateRecommendation(d, input); err == nil {
 		t.Fatal("trade with null horizon accepted")
 	}
@@ -84,20 +86,20 @@ func TestRecommendationValidation(t *testing.T) {
 }
 
 func TestChangedRecommendationRequiresExplanationAndExactReference(t *testing.T) {
-	input, err := buildRecommendationContext(aiSnapshot(t), nil)
+	input, err := buildRecommendationContext(aiSnapshot(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	input.Previous = map[string]*PreviousRecommendation{"AAPL": {ID: "prior", Decision: aiDecision()}}
 	for _, tt := range []struct {
 		name   string
-		change func(*Decision)
+		change func(*analysis.Decision)
 	}{
-		{"action", func(d *Decision) { d.Action = DecisionSell }},
-		{"rationale", func(d *Decision) { d.Rationale = "Different assessment of downside risk." }},
-		{"holding", func(d *Decision) { n := 10; d.ExpectedHoldingSessions = &n }},
-		{"conditions", func(d *Decision) { d.ReassessmentConditions = []string{"Review if daily close exceeds 110."} }},
-		{"review date", func(d *Decision) { d.NextReviewDate = "2026-11-03" }},
+		{"action", func(d *analysis.Decision) { d.Action = analysis.DecisionSell }},
+		{"rationale", func(d *analysis.Decision) { d.Rationale = "Different assessment of downside risk." }},
+		{"holding", func(d *analysis.Decision) { n := 10; d.ExpectedHoldingSessions = &n }},
+		{"conditions", func(d *analysis.Decision) { d.ReassessmentConditions = []string{"Review if daily close exceeds 110."} }},
+		{"review date", func(d *analysis.Decision) { d.NextReviewDate = "2026-11-03" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := aiDecision()
@@ -163,22 +165,22 @@ func TestRecommendationDecoderRequiresExactSchema(t *testing.T) {
 func TestPortfolioContextRejectsMissingValuesAndUsesDecimalWeights(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		change func(*DailySnapshot)
+		change func(*analysis.DailySnapshot)
 	}{
-		{"account", func(s *DailySnapshot) { s.Account.ID = "" }},
-		{"currency", func(s *DailySnapshot) { s.Account.Currency = "EUR" }},
-		{"equity missing", func(s *DailySnapshot) { s.Account.Equity = "" }},
-		{"equity zero", func(s *DailySnapshot) { s.Account.Equity = "0" }},
-		{"equity negative", func(s *DailySnapshot) { s.Account.Equity = "-1" }},
-		{"cash", func(s *DailySnapshot) { s.Account.Cash = "" }},
-		{"buying power", func(s *DailySnapshot) { s.Account.BuyingPower = "bad" }},
-		{"market value", func(s *DailySnapshot) { s.Positions[0].MarketValue = "" }},
-		{"entry price", func(s *DailySnapshot) { s.Positions[0].AverageEntryPrice = "0" }},
-		{"quantity", func(s *DailySnapshot) { s.Positions[0].Quantity = "" }},
-		{"full open-order page", func(s *DailySnapshot) { s.OpenOrders = make([]OpenOrder, 500) }},
+		{"account", func(s *analysis.DailySnapshot) { s.Account.ID = "" }},
+		{"currency", func(s *analysis.DailySnapshot) { s.Account.Currency = "EUR" }},
+		{"equity missing", func(s *analysis.DailySnapshot) { s.Account.Equity = "" }},
+		{"equity zero", func(s *analysis.DailySnapshot) { s.Account.Equity = "0" }},
+		{"equity negative", func(s *analysis.DailySnapshot) { s.Account.Equity = "-1" }},
+		{"cash", func(s *analysis.DailySnapshot) { s.Account.Cash = "" }},
+		{"buying power", func(s *analysis.DailySnapshot) { s.Account.BuyingPower = "bad" }},
+		{"market value", func(s *analysis.DailySnapshot) { s.Positions[0].MarketValue = "" }},
+		{"entry price", func(s *analysis.DailySnapshot) { s.Positions[0].AverageEntryPrice = "0" }},
+		{"quantity", func(s *analysis.DailySnapshot) { s.Positions[0].Quantity = "" }},
+		{"full open-order page", func(s *analysis.DailySnapshot) { s.OpenOrders = make([]analysis.OpenOrder, 500) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := aiSnapshot(t)
+			s := aiSnapshot()
 			tt.change(&s)
 			calls := 0
 			p := mustAIPolicy(t, &testJournal{}, roundTripFunc(func(*http.Request) (*http.Response, error) { calls++; return nil, nil }))
@@ -187,7 +189,7 @@ func TestPortfolioContextRejectsMissingValuesAndUsesDecimalWeights(t *testing.T)
 			}
 		})
 	}
-	s := aiSnapshot(t)
+	s := aiSnapshot()
 	s.Account.Equity = "0.3"
 	s.Positions[0].MarketValue = "0.1"
 	s.Positions[1].MarketValue = "-0.1"
@@ -203,7 +205,7 @@ func TestPortfolioContextRejectsMissingValuesAndUsesDecimalWeights(t *testing.T)
 
 func TestFileJournalHistoryIsolationCorruptionAndPermissions(t *testing.T) {
 	j := FileRecommendationJournal{Directory: filepath.Join(t.TempDir(), "journal")}
-	s := aiSnapshot(t)
+	s := aiSnapshot()
 	r := journalRecord(t, s, aiDecision())
 	latest, err := j.Latest(s.Account.ID, []string{"AAPL", "MSFT"})
 	if err != nil || len(latest) != 2 || latest["AAPL"] != nil {
@@ -264,14 +266,14 @@ func TestFileJournalWriteErrorsAreReported(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not a directory"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r := journalRecord(t, aiSnapshot(t), aiDecision())
+	r := journalRecord(t, aiSnapshot(), aiDecision())
 	if err := (FileRecommendationJournal{Directory: path}).Save(r); err == nil {
 		t.Fatal("journal storage failure ignored")
 	}
 }
 
 func TestPrePlannerJournalRemainsReadable(t *testing.T) {
-	s := aiSnapshot(t)
+	s := aiSnapshot()
 	j := FileRecommendationJournal{Directory: filepath.Join(t.TempDir(), "journal")}
 	r := journalRecord(t, s, aiDecision())
 	r.PromptVersion = "loss-aware-v1"

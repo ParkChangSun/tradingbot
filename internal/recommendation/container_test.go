@@ -1,4 +1,4 @@
-package main
+package recommendation
 
 import (
 	"os"
@@ -15,7 +15,7 @@ func TestContainerJournal(t *testing.T) {
 		t.Fatal("container must run as non-root")
 	}
 	j := FileRecommendationJournal{Directory: "/app/.tradingbot-recommendations"}
-	record := journalRecord(t, aiSnapshot(t), aiDecision())
+	record := journalRecord(t, aiSnapshot(), aiDecision())
 	switch mode {
 	case "write":
 		if err := j.Save(record); err != nil {

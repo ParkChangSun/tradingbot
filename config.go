@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/park/tradingbot/internal/analysis"
+	"github.com/park/tradingbot/internal/recommendation"
 	"github.com/shopspring/decimal"
 )
 
@@ -26,7 +28,7 @@ type Config struct {
 	OpenAIModel             string
 	CycleBudgetNanodollars  int64
 	RecommendationDirectory string
-	PlannerLimits           PlannerLimits
+	PlannerLimits           analysis.PlannerLimits
 }
 
 func loadConfig() (Config, error) {
@@ -37,15 +39,15 @@ func loadConfig() (Config, error) {
 		DecisionPolicy:          strings.TrimSpace(os.Getenv("DECISION_POLICY")),
 		OpenAIKey:               strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
 		OpenAIModel:             strings.TrimSpace(os.Getenv("OPENAI_MODEL")),
-		CycleBudgetNanodollars:  defaultCycleBudgetNanodollars,
+		CycleBudgetNanodollars:  recommendation.DefaultCycleBudgetNanodollars,
 		RecommendationDirectory: ".tradingbot-recommendations",
-		PlannerLimits:           defaultPlannerLimits(),
+		PlannerLimits:           analysis.DefaultPlannerLimits(),
 	}
 	if config.DecisionPolicy == "" {
 		config.DecisionPolicy = "hold"
 	}
 	if config.OpenAIModel == "" {
-		config.OpenAIModel = approvedModel
+		config.OpenAIModel = recommendation.ApprovedModel
 	}
 
 	var validationErrors []error
@@ -74,7 +76,7 @@ func loadConfig() (Config, error) {
 			config.PlannerLimits.QuoteMaxAgeSeconds = v
 		}
 	}
-	if err := config.PlannerLimits.validate(); err != nil {
+	if err := config.PlannerLimits.Validate(); err != nil {
 		validationErrors = append(validationErrors, err)
 	}
 	if config.DecisionPolicy != "hold" && config.DecisionPolicy != "openai" {
@@ -84,7 +86,7 @@ func loadConfig() (Config, error) {
 		if config.OpenAIKey == "" {
 			validationErrors = append(validationErrors, fmt.Errorf("OPENAI_API_KEY is required"))
 		}
-		if config.OpenAIModel != approvedModel {
+		if config.OpenAIModel != recommendation.ApprovedModel {
 			validationErrors = append(validationErrors, fmt.Errorf("OPENAI_MODEL requires reviewed model pricing"))
 		}
 		if value := strings.TrimSpace(os.Getenv("OPENAI_CYCLE_BUDGET_USD")); value != "" {

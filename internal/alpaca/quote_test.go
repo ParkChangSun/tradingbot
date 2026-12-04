@@ -1,4 +1,4 @@
-package main
+package alpaca
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func TestAlpacaLatestQuoteUsesExplicitIEXReadOnlyEndpoint(t *testing.T) {
 		r.Body = body
 		return r, nil
 	})}
-	data, err := NewAlpacaMarketData("fake-key", "fake-secret", client)
+	data, err := NewMarketData("fake-key", "fake-secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestAlpacaLatestQuoteFailuresDoNotFallbackOrRetry(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			data, err := NewAlpacaMarketData("fake-key", "fake-secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			data, err := NewMarketData("fake-key", "fake-secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				calls++
 				r := httpResponse(tt.status, tt.body)
 				r.Header.Set("X-Request-ID", "quote-request")
@@ -86,7 +86,7 @@ func TestAlpacaLatestQuoteFailuresDoNotFallbackOrRetry(t *testing.T) {
 		})
 	}
 	calls := 0
-	data, err := NewAlpacaMarketData("fake-key", "fake-secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected call") })})
+	data, err := NewMarketData("fake-key", "fake-secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected call") })})
 	if err != nil {
 		t.Fatal(err)
 	}

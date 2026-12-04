@@ -1,4 +1,4 @@
-package main
+package alpaca
 
 import (
 	"bytes"
@@ -14,9 +14,25 @@ import (
 	"time"
 
 	"github.com/alpacahq/alpaca-trade-api-go/v3/alpaca"
+	"github.com/park/tradingbot/internal/analysis"
 )
 
-func barsResponse(bars []DailyBar, next *string) string {
+var testClockTime = time.Date(2026, 10, 30, 15, 0, 0, 0, time.UTC)
+
+func historyRequestFixture() analysis.HistoryRequest {
+	cutoff := time.Date(2026, 10, 30, 0, 0, 0, 0, time.FixedZone("EDT", -4*60*60))
+	return analysis.HistoryRequest{Symbol: "AAPL", Start: cutoff.AddDate(0, 0, -120), Cutoff: cutoff, Count: 20}
+}
+
+func historyFixture(req analysis.HistoryRequest) []analysis.DailyBar {
+	bars := make([]analysis.DailyBar, req.Count)
+	for i := range bars {
+		bars[i] = analysis.DailyBar{Timestamp: req.Cutoff.AddDate(0, 0, -i-1), Open: 100, High: 110, Low: 90, Close: 105}
+	}
+	return bars
+}
+
+func barsResponse(bars []analysis.DailyBar, next *string) string {
 	wire := make([]map[string]any, len(bars))
 	for i, b := range bars {
 		wire[i] = map[string]any{"t": b.Timestamp, "o": b.Open, "h": b.High, "l": b.Low, "c": b.Close, "v": b.Volume}
@@ -38,10 +54,7 @@ func (b *trackedBody) Close() error { b.closed = true; return nil }
 func TestMarketDataRetrievesPaginatedHistory(t *testing.T) {
 	t.Setenv("APCA_API_DATA_URL", "https://unrelated.test")
 	t.Setenv("APCA_API_OAUTH", "unrelated-token")
-	req, err := newHistoryRequest("AAPL", testClockTime)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := historyRequestFixture()
 	fixtures := historyFixture(req)
 	calls := 0
 	var bodies []*trackedBody
@@ -78,7 +91,7 @@ func TestMarketDataRetrievesPaginatedHistory(t *testing.T) {
 		response.Body = tracked
 		return response, nil
 	})}
-	data, err := NewAlpacaMarketData("key", "secret", client)
+	data, err := NewMarketData("key", "secret", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +119,7 @@ func TestMarketDataRetrievesPaginatedHistory(t *testing.T) {
 }
 
 func TestMarketDataErrors(t *testing.T) {
-	req, _ := newHistoryRequest("AAPL", testClockTime)
+	req := historyRequestFixture()
 	for _, tt := range []struct {
 		name   string
 		status int
@@ -119,7 +132,7 @@ func TestMarketDataErrors(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			data, err := NewAlpacaMarketData("key", "must-not-appear", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			data, err := NewMarketData("key", "must-not-appear", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				calls++
 				response := httpResponse(tt.status, tt.body)
 				response.Header.Set("X-Request-ID", "request-data")
@@ -143,7 +156,7 @@ func TestMarketDataErrors(t *testing.T) {
 }
 
 func TestMarketDataCancellationAndTimeout(t *testing.T) {
-	req, _ := newHistoryRequest("AAPL", testClockTime)
+	req := historyRequestFixture()
 	for _, mode := range []string{"before request", "in flight", "caller deadline", "HTTP timeout", "between pages"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -173,7 +186,7 @@ func TestMarketDataCancellationAndTimeout(t *testing.T) {
 			if mode == "HTTP timeout" {
 				client.Timeout = 10 * time.Millisecond
 			}
-			data, err := NewAlpacaMarketData("key", "secret", client)
+			data, err := NewMarketData("key", "secret", client)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +209,7 @@ func TestMarketDataCancellationAndTimeout(t *testing.T) {
 }
 
 func TestMarketDataBoundedDecodedResponses(t *testing.T) {
-	req, _ := newHistoryRequest("AAPL", testClockTime)
+	req := historyRequestFixture()
 	for _, tt := range []struct {
 		name       string
 		body       string
@@ -221,7 +234,7 @@ func TestMarketDataBoundedDecodedResponses(t *testing.T) {
 				wire = buffer.Bytes()
 			}
 			body := &trackedBody{Reader: bytes.NewReader(wire)}
-			data, err := NewAlpacaMarketData("key", "secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			data, err := NewMarketData("key", "secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				response := httpResponse(200, "")
 				response.Body = body
 				if tt.compressed {
@@ -255,18 +268,18 @@ func TestMarketDataRejectsInvalidConfigurationAndRequests(t *testing.T) {
 		{"://bad", "key", "secret", &http.Client{}}, {"https://data.test", "", "secret", &http.Client{}},
 		{"https://data.test", "key", "", &http.Client{}}, {"https://data.test", "key", "secret", nil},
 	} {
-		if _, err := newAlpacaMarketData(tt.url, tt.key, tt.secret, tt.client); err == nil {
+		if _, err := newMarketData(tt.url, tt.key, tt.secret, tt.client); err == nil {
 			t.Fatal("invalid configuration accepted")
 		}
 	}
 	calls := 0
-	data, err := NewAlpacaMarketData("key", "secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("unexpected request") })})
+	data, err := NewMarketData("key", "secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("unexpected request") })})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _ := newHistoryRequest("AAPL", testClockTime)
-	for _, mutate := range []func(*HistoryRequest){
-		func(r *HistoryRequest) { r.Symbol = " " }, func(r *HistoryRequest) { r.Count = 0 }, func(r *HistoryRequest) { r.Count = 21 }, func(r *HistoryRequest) { r.Start = r.Cutoff },
+	req := historyRequestFixture()
+	for _, mutate := range []func(*analysis.HistoryRequest){
+		func(r *analysis.HistoryRequest) { r.Symbol = " " }, func(r *analysis.HistoryRequest) { r.Count = 0 }, func(r *analysis.HistoryRequest) { r.Count = 21 }, func(r *analysis.HistoryRequest) { r.Start = r.Cutoff },
 	} {
 		bad := req
 		mutate(&bad)
@@ -288,14 +301,11 @@ func (b *failingBody) Read([]byte) (int, error) { return 0, b.readErr }
 func (b *failingBody) Close() error             { b.closed = true; return b.closeErr }
 
 func TestMarketDataReportsBodyFailures(t *testing.T) {
-	req, err := newHistoryRequest("AAPL", testClockTime)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := historyRequestFixture()
 	readFailure := errors.New("read failed")
 	closeFailure := errors.New("close failed")
 	body := &failingBody{readErr: readFailure, closeErr: closeFailure}
-	data, err := NewAlpacaMarketData("key", "secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	data, err := NewMarketData("key", "secret", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		response := httpResponse(200, "")
 		response.Body = body
 		return response, nil

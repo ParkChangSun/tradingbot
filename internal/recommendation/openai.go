@@ -1,4 +1,4 @@
-package main
+package recommendation
 
 import (
 	"bytes"
@@ -11,14 +11,16 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/park/tradingbot/internal/analysis"
 )
 
 const (
-	approvedModel                       = "gpt-5.4-mini-2026-03-17"
+	ApprovedModel                       = "gpt-5.4-mini-2026-03-17"
 	openAIResponsesURL                  = "https://api.openai.com/v1/responses"
 	maxAIInputTokens              int64 = 12000
 	maxAIOutputTokens             int64 = 6000
-	defaultCycleBudgetNanodollars int64 = 50000000 // $0.05.
+	DefaultCycleBudgetNanodollars int64 = 50000000 // $0.05.
 	inputTokenNanodollars         int64 = 750      // $0.75 / million, uncached standard tier.
 	outputTokenNanodollars        int64 = 4500     // $4.50 / million, including reasoning.
 	maxAIResponseBytes                  = 1 << 20
@@ -51,7 +53,7 @@ func NewOpenAIPolicy(apiKey, model string, budgetNanodollars int64, client *http
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("OPENAI_API_KEY is required for openai policy")
 	}
-	if model != approvedModel {
+	if model != ApprovedModel {
 		return nil, fmt.Errorf("unsupported OpenAI model: reviewed pricing is required")
 	}
 	if budgetNanodollars <= 0 {
@@ -100,7 +102,7 @@ func (p *OpenAIPolicy) requestBody(input RecommendationContext) ([]byte, int64, 
 // address the input ceiling; a low dollar budget remains an explicit failure.
 // Return the exact prepared context so the journal matches the generation input.
 func (p *OpenAIPolicy) prepareRequest(input RecommendationContext) (RecommendationContext, []byte, int64, int64, error) {
-	input.Snapshot.News.Articles = append([]NewsArticle{}, input.Snapshot.News.Articles...)
+	input.Snapshot.News.Articles = append([]analysis.NewsArticle{}, input.Snapshot.News.Articles...)
 	defer func() {
 		if input.Snapshot.News.SummariesOmitted || input.Snapshot.News.OmittedArticles > 0 {
 			slog.Info("AI news input reduced", "summaries_omitted", input.Snapshot.News.SummariesOmitted, "omitted_articles", input.Snapshot.News.OmittedArticles, "articles", len(input.Snapshot.News.Articles))
@@ -147,9 +149,9 @@ func reserveAICost(requestBytes, budget int64) (int64, int64, error) {
 	return upper, reserved, nil
 }
 
-func (p *OpenAIPolicy) Decide(ctx context.Context, snapshot DailySnapshot) (Decision, error) {
+func (p *OpenAIPolicy) Decide(ctx context.Context, snapshot analysis.DailySnapshot) (analysis.Decision, error) {
 	if err := ctx.Err(); err != nil {
-		return Decision{}, err
+		return analysis.Decision{}, err
 	}
 	symbols := []string{snapshot.History.Symbol}
 	for _, position := range snapshot.Positions {
@@ -157,54 +159,54 @@ func (p *OpenAIPolicy) Decide(ctx context.Context, snapshot DailySnapshot) (Deci
 	}
 	previous, err := p.journal.Latest(snapshot.Account.ID, symbols)
 	if err != nil {
-		return Decision{}, fmt.Errorf("load previous recommendations: %w", err)
+		return analysis.Decision{}, fmt.Errorf("load previous recommendations: %w", err)
 	}
 	input, err := buildRecommendationContext(snapshot, previous)
 	if err != nil {
-		return Decision{}, err
+		return analysis.Decision{}, err
 	}
 	input, body, upper, reserved, err := p.prepareRequest(input)
 	if err != nil {
-		return Decision{}, err
+		return analysis.Decision{}, err
 	}
 	slog.InfoContext(ctx, "AI input prepared", "request_bytes", len(body), "input_token_upper_bound", upper, "reserved_nanodollars", reserved, "budget_nanodollars", p.budgetNanodollars)
 	id, err := newRecordID()
 	if err != nil {
-		return Decision{}, err
+		return analysis.Decision{}, err
 	}
 	record := RecommendationRecord{
 		Version: 1, ID: id, CreatedAt: time.Now().UTC(), AccountID: snapshot.Account.ID,
 		Symbol: input.Symbol, Model: p.model, PromptVersion: promptVersion, Input: input,
-		Status: "reserved", Validation: executionDisabled("pending", snapshot),
+		Status: "reserved", Validation: ExecutionDisabled("pending", snapshot),
 		BudgetNanodollars: p.budgetNanodollars, ReservedNanodollars: reserved, InputTokenUpperBound: upper,
 	}
 	// Persist the reservation first. If a process dies or a timeout occurs, this
 	// remains potentially billed; it is never automatically retried or refunded.
 	if err := p.journal.Save(record); err != nil {
-		return Decision{}, fmt.Errorf("reserve recommendation journal: %w", err)
+		return analysis.Decision{}, fmt.Errorf("reserve recommendation journal: %w", err)
 	}
 	d, usage, err := p.generate(ctx, body, upper)
 	record.Usage = usage
 	if err != nil {
 		record.Status = "failed"
 		record.Failure = err.Error()
-		record.Validation = executionDisabled("failed", snapshot)
+		record.Validation = ExecutionDisabled("failed", snapshot)
 	} else {
 		record.Recommendation = &d
 		if err = validateRecommendation(d, input); err != nil {
 			record.Status = "invalid"
 			record.Failure = err.Error()
-			record.Validation = executionDisabled("invalid", snapshot)
+			record.Validation = ExecutionDisabled("invalid", snapshot)
 		} else {
 			record.Status = "validated"
-			record.Validation = executionDisabled("valid", snapshot)
+			record.Validation = ExecutionDisabled("valid", snapshot)
 		}
 	}
 	if saveErr := p.journal.Save(record); saveErr != nil {
-		return Decision{}, errors.Join(err, fmt.Errorf("save recommendation journal: %w", saveErr))
+		return analysis.Decision{}, errors.Join(err, fmt.Errorf("save recommendation journal: %w", saveErr))
 	}
 	if err != nil {
-		return Decision{}, err
+		return analysis.Decision{}, err
 	}
 	d.RecordID, d.Usage = id, usage
 	return d, nil
@@ -227,10 +229,10 @@ type openAIResponse struct {
 	} `json:"output"`
 }
 
-func (p *OpenAIPolicy) generate(ctx context.Context, body []byte, upper int64) (Decision, *TokenUsage, error) {
+func (p *OpenAIPolicy) generate(ctx context.Context, body []byte, upper int64) (analysis.Decision, *analysis.TokenUsage, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, openAIResponsesURL, bytes.NewReader(body))
 	if err != nil {
-		return Decision{}, nil, fmt.Errorf("build OpenAI request: %w", err)
+		return analysis.Decision{}, nil, fmt.Errorf("build OpenAI request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	req.Header.Set("Content-Type", "application/json")
@@ -238,55 +240,55 @@ func (p *OpenAIPolicy) generate(ctx context.Context, body []byte, upper int64) (
 	if err != nil {
 		// Do not expose transport error text that might echo credentials or data.
 		if ctx.Err() != nil {
-			return Decision{}, nil, fmt.Errorf("OpenAI request canceled: %w", ctx.Err())
+			return analysis.Decision{}, nil, fmt.Errorf("OpenAI request canceled: %w", ctx.Err())
 		}
 		var timeout interface{ Timeout() bool }
 		if errors.As(err, &timeout) && timeout.Timeout() {
-			return Decision{}, nil, fmt.Errorf("OpenAI request timed out: %w", context.DeadlineExceeded)
+			return analysis.Decision{}, nil, fmt.Errorf("OpenAI request timed out: %w", context.DeadlineExceeded)
 		}
-		return Decision{}, nil, ErrAIAPI
+		return analysis.Decision{}, nil, ErrAIAPI
 	}
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, maxAIResponseBytes+1))
 	closeErr := response.Body.Close()
 	if ctx.Err() != nil {
-		return Decision{}, nil, fmt.Errorf("OpenAI response canceled: %w", ctx.Err())
+		return analysis.Decision{}, nil, fmt.Errorf("OpenAI response canceled: %w", ctx.Err())
 	}
 	if readErr != nil || closeErr != nil {
 		var timeout interface{ Timeout() bool }
 		if errors.As(errors.Join(readErr, closeErr), &timeout) && timeout.Timeout() {
-			return Decision{}, nil, fmt.Errorf("OpenAI response timed out: %w", context.DeadlineExceeded)
+			return analysis.Decision{}, nil, fmt.Errorf("OpenAI response timed out: %w", context.DeadlineExceeded)
 		}
-		return Decision{}, nil, fmt.Errorf("read or close OpenAI response: %w", ErrAIResponse)
+		return analysis.Decision{}, nil, fmt.Errorf("read or close OpenAI response: %w", ErrAIResponse)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return Decision{}, nil, fmt.Errorf("%w (HTTP %d)", ErrAIAPI, response.StatusCode)
+		return analysis.Decision{}, nil, fmt.Errorf("%w (HTTP %d)", ErrAIAPI, response.StatusCode)
 	}
 	if len(data) > maxAIResponseBytes {
-		return Decision{}, nil, fmt.Errorf("OpenAI response exceeds size limit: %w", ErrAIResponse)
+		return analysis.Decision{}, nil, fmt.Errorf("OpenAI response exceeds size limit: %w", ErrAIResponse)
 	}
 	var result openAIResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return Decision{}, nil, ErrAIResponse
+		return analysis.Decision{}, nil, ErrAIResponse
 	}
-	var usage *TokenUsage
+	var usage *analysis.TokenUsage
 	if result.Usage != nil && result.Usage.InputTokens != nil && result.Usage.OutputTokens != nil {
 		i, o := *result.Usage.InputTokens, *result.Usage.OutputTokens
 		if i < 0 || o < 0 || i > maxAIInputTokens || o > maxAIOutputTokens {
-			return Decision{}, nil, fmt.Errorf("OpenAI usage exceeds reviewed limits: %w", ErrAIResponse)
+			return analysis.Decision{}, nil, fmt.Errorf("OpenAI usage exceeds reviewed limits: %w", ErrAIResponse)
 		}
-		usage = &TokenUsage{InputTokens: i, OutputTokens: o, CostUpperNanodollars: i*inputTokenNanodollars + o*outputTokenNanodollars}
+		usage = &analysis.TokenUsage{InputTokens: i, OutputTokens: o, CostUpperNanodollars: i*inputTokenNanodollars + o*outputTokenNanodollars}
 		if i > upper {
-			return Decision{}, usage, fmt.Errorf("OpenAI input usage exceeds reservation: %w", ErrAIResponse)
+			return analysis.Decision{}, usage, fmt.Errorf("OpenAI input usage exceeds reservation: %w", ErrAIResponse)
 		}
 	}
 	if result.Model != p.model || result.ServiceTier != "default" {
-		return Decision{}, usage, fmt.Errorf("unreviewed OpenAI model or service tier: %w", ErrAIResponse)
+		return analysis.Decision{}, usage, fmt.Errorf("unreviewed OpenAI model or service tier: %w", ErrAIResponse)
 	}
 	if result.Status == "incomplete" {
-		return Decision{}, usage, ErrAIIncomplete
+		return analysis.Decision{}, usage, ErrAIIncomplete
 	}
 	if result.Status != "completed" {
-		return Decision{}, usage, ErrAIResponse
+		return analysis.Decision{}, usage, ErrAIResponse
 	}
 	var texts []string
 	for _, item := range result.Output {
@@ -294,21 +296,21 @@ func (p *OpenAIPolicy) generate(ctx context.Context, body []byte, upper int64) (
 			continue
 		}
 		if item.Type != "message" {
-			return Decision{}, usage, ErrAIResponse
+			return analysis.Decision{}, usage, ErrAIResponse
 		}
 		for _, content := range item.Content {
 			switch content.Type {
 			case "refusal":
-				return Decision{}, usage, ErrAIRefusal
+				return analysis.Decision{}, usage, ErrAIRefusal
 			case "output_text":
 				texts = append(texts, content.Text)
 			default:
-				return Decision{}, usage, ErrAIResponse
+				return analysis.Decision{}, usage, ErrAIResponse
 			}
 		}
 	}
 	if len(texts) != 1 || usage == nil {
-		return Decision{}, usage, ErrAIResponse
+		return analysis.Decision{}, usage, ErrAIResponse
 	}
 	d, err := decodeRecommendation([]byte(texts[0]))
 	return d, usage, err

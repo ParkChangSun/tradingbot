@@ -1,4 +1,4 @@
-package main
+package recommendation
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/park/tradingbot/internal/analysis"
 	"github.com/shopspring/decimal"
 )
 
@@ -23,16 +24,16 @@ Reference the supplied previous recommendation ID for the configured symbol, or 
 The program independently applies operator-owned limits and calculates dry-run quantities after your recommendation. Execution is disabled; no orders can be submitted. Do not output quantities, orders, configuration changes, model changes, or budget changes. Return only the requested schema with a concise rationale.`
 
 type PreviousRecommendation struct {
-	ID            string    `json:"id"`
-	CreatedAt     time.Time `json:"created_at"`
-	Model         string    `json:"model"`
-	PromptVersion string    `json:"prompt_version"`
-	Decision      Decision  `json:"recommendation"`
+	ID            string            `json:"id"`
+	CreatedAt     time.Time         `json:"created_at"`
+	Model         string            `json:"model"`
+	PromptVersion string            `json:"prompt_version"`
+	Decision      analysis.Decision `json:"recommendation"`
 }
 
 type RecommendationContext struct {
-	Symbol   string        `json:"symbol"`
-	Snapshot DailySnapshot `json:"snapshot"`
+	Symbol   string                 `json:"symbol"`
+	Snapshot analysis.DailySnapshot `json:"snapshot"`
 	// Every held symbol and the configured symbol has an entry. Null means no history.
 	Previous  map[string]*PreviousRecommendation `json:"previous_recommendations"`
 	Execution string                             `json:"execution"`
@@ -44,7 +45,8 @@ type ValidationReport struct {
 	Reasons        []string `json:"reasons"`
 }
 
-func executionDisabled(status string, snapshot DailySnapshot) ValidationReport {
+// ExecutionDisabled reports the recommendation status with the read-only execution state.
+func ExecutionDisabled(status string, snapshot analysis.DailySnapshot) ValidationReport {
 	reasons := []string{"preview limits and sizing are program-owned; order submission is not implemented; execution rules remain incomplete"}
 	if len(snapshot.OpenOrders) > 0 {
 		reasons = append(reasons, "open orders require pending-exposure checks before any future execution")
@@ -52,7 +54,7 @@ func executionDisabled(status string, snapshot DailySnapshot) ValidationReport {
 	return ValidationReport{Recommendation: status, Execution: "disabled", Reasons: reasons}
 }
 
-func buildRecommendationContext(snapshot DailySnapshot, previous map[string]*PreviousRecommendation) (RecommendationContext, error) {
+func buildRecommendationContext(snapshot analysis.DailySnapshot, previous map[string]*PreviousRecommendation) (RecommendationContext, error) {
 	if snapshot.Account.ID == "" || snapshot.Account.Currency != "USD" || snapshot.Clock.Timestamp.IsZero() {
 		return RecommendationContext{}, fmt.Errorf("AI context requires an account ID, USD account, and reference time")
 	}
@@ -76,7 +78,7 @@ func buildRecommendationContext(snapshot DailySnapshot, previous map[string]*Pre
 		}
 	}
 	// Do not mutate the caller's snapshot while enriching the model input.
-	snapshot.Positions = append([]Position{}, snapshot.Positions...)
+	snapshot.Positions = append([]analysis.Position{}, snapshot.Positions...)
 	for i := range snapshot.Positions {
 		p := &snapshot.Positions[i]
 		if p.Symbol == "" {
@@ -99,7 +101,7 @@ func buildRecommendationContext(snapshot DailySnapshot, previous map[string]*Pre
 		p.PortfolioWeight = value.DivRound(equity, 12).String()
 	}
 	if snapshot.OpenOrders == nil {
-		snapshot.OpenOrders = []OpenOrder{}
+		snapshot.OpenOrders = []analysis.OpenOrder{}
 	}
 	// The broker currently reads one page. A full page may be truncated.
 	if len(snapshot.OpenOrders) >= 500 {
@@ -129,59 +131,59 @@ func recommendationSchema() map[string]any {
 	}
 }
 
-func decodeRecommendation(data []byte) (Decision, error) {
+func decodeRecommendation(data []byte) (analysis.Decision, error) {
 	var fields map[string]json.RawMessage
 	// Unlike ordinary struct decoding, reject duplicate/case-variant keys too.
 	keys := json.NewDecoder(bytes.NewReader(data))
 	if token, err := keys.Token(); err != nil || token != json.Delim('{') {
-		return Decision{}, fmt.Errorf("malformed recommendation JSON")
+		return analysis.Decision{}, fmt.Errorf("malformed recommendation JSON")
 	}
 	fields = make(map[string]json.RawMessage)
 	for keys.More() {
 		key, err := keys.Token()
 		if err != nil {
-			return Decision{}, fmt.Errorf("malformed recommendation JSON")
+			return analysis.Decision{}, fmt.Errorf("malformed recommendation JSON")
 		}
 		name, ok := key.(string)
 		if !ok {
-			return Decision{}, fmt.Errorf("malformed recommendation key")
+			return analysis.Decision{}, fmt.Errorf("malformed recommendation key")
 		}
 		if _, duplicate := fields[name]; duplicate {
-			return Decision{}, fmt.Errorf("duplicate recommendation field")
+			return analysis.Decision{}, fmt.Errorf("duplicate recommendation field")
 		}
 		var value json.RawMessage
 		if err := keys.Decode(&value); err != nil {
-			return Decision{}, fmt.Errorf("malformed recommendation value")
+			return analysis.Decision{}, fmt.Errorf("malformed recommendation value")
 		}
 		fields[name] = value
 	}
 	if _, err := keys.Token(); err != nil {
-		return Decision{}, fmt.Errorf("malformed recommendation JSON")
+		return analysis.Decision{}, fmt.Errorf("malformed recommendation JSON")
 	}
 	if len(fields) != len(recommendationFields) {
-		return Decision{}, fmt.Errorf("unexpected recommendation fields")
+		return analysis.Decision{}, fmt.Errorf("unexpected recommendation fields")
 	}
 	for _, key := range recommendationFields {
 		v, ok := fields[key]
 		nullable := key == "expected_holding_sessions" || key == "previous_recommendation_id"
 		if !ok || (!nullable && bytes.Equal(bytes.TrimSpace(v), []byte("null"))) {
-			return Decision{}, fmt.Errorf("recommendation field %s is required", key)
+			return analysis.Decision{}, fmt.Errorf("recommendation field %s is required", key)
 		}
 	}
-	var d Decision
+	var d analysis.Decision
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&d); err != nil {
-		return Decision{}, fmt.Errorf("invalid recommendation schema")
+		return analysis.Decision{}, fmt.Errorf("invalid recommendation schema")
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return Decision{}, fmt.Errorf("unexpected trailing recommendation data")
+		return analysis.Decision{}, fmt.Errorf("unexpected trailing recommendation data")
 	}
 	return d, nil
 }
 
-func validateRecommendation(d Decision, input RecommendationContext) error {
-	if err := validateDecision(d); err != nil {
+func validateRecommendation(d analysis.Decision, input RecommendationContext) error {
+	if err := analysis.ValidateDecision(d); err != nil {
 		return err
 	}
 	if d.Symbol != input.Symbol {
@@ -197,7 +199,7 @@ func validateRecommendation(d Decision, input RecommendationContext) error {
 		}
 	}
 	if d.ExpectedHoldingSessions == nil {
-		if d.Action != DecisionHold || hasPosition {
+		if d.Action != analysis.DecisionHold || hasPosition {
 			return fmt.Errorf("expected holding period is required for a trade or existing position")
 		}
 	} else if *d.ExpectedHoldingSessions <= 0 {

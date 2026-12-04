@@ -1,4 +1,4 @@
-package main
+package recommendation
 
 import (
 	"crypto/rand"
@@ -12,15 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/park/tradingbot/internal/analysis"
 )
 
 const maxJournalRecordBytes = 2 << 20
-
-type TokenUsage struct {
-	InputTokens          int64 `json:"input_tokens"`
-	OutputTokens         int64 `json:"output_tokens"`
-	CostUpperNanodollars int64 `json:"cost_upper_nanodollars"` // Uncached rates; reasoning included.
-}
 
 type RecommendationRecord struct {
 	Version              int                   `json:"version"`
@@ -32,12 +28,12 @@ type RecommendationRecord struct {
 	PromptVersion        string                `json:"prompt_version"`
 	Input                RecommendationContext `json:"input"`
 	Status               string                `json:"status"` // reserved, failed, invalid, or validated; never an execution status.
-	Recommendation       *Decision             `json:"recommendation"`
+	Recommendation       *analysis.Decision    `json:"recommendation"`
 	Validation           ValidationReport      `json:"validation"`
 	BudgetNanodollars    int64                 `json:"budget_nanodollars"`
 	ReservedNanodollars  int64                 `json:"reserved_nanodollars"`
 	InputTokenUpperBound int64                 `json:"input_token_upper_bound"`
-	Usage                *TokenUsage           `json:"usage"` // Null means unknown/potentially billed, not zero cost.
+	Usage                *analysis.TokenUsage  `json:"usage"` // Null means unknown/potentially billed, not zero cost.
 	Failure              string                `json:"failure,omitempty"`
 }
 
@@ -133,7 +129,7 @@ func validateJournalRecord(r RecommendationRecord) error {
 	// Keep pre-planner recommendations readable; their original context and
 	// validation messages are historical facts, not the current program policy.
 	knownPrompt := r.PromptVersion == "loss-aware-v1" || r.PromptVersion == "loss-aware-v2" || r.PromptVersion == promptVersion
-	if err != nil || len(id) != 16 || r.Version != 1 || r.CreatedAt.IsZero() || r.AccountID == "" || r.Symbol == "" || r.Input.Symbol != r.Symbol || r.Input.Snapshot.Account.ID != r.AccountID || r.Model != approvedModel || !knownPrompt {
+	if err != nil || len(id) != 16 || r.Version != 1 || r.CreatedAt.IsZero() || r.AccountID == "" || r.Symbol == "" || r.Input.Symbol != r.Symbol || r.Input.Snapshot.Account.ID != r.AccountID || r.Model != ApprovedModel || !knownPrompt {
 		return fmt.Errorf("corrupt or unsupported recommendation journal record")
 	}
 	if r.InputTokenUpperBound < aiFramingTokenAllowance || r.InputTokenUpperBound > maxAIInputTokens || r.BudgetNanodollars <= 0 || r.ReservedNanodollars != r.InputTokenUpperBound*inputTokenNanodollars+maxAIOutputTokens*outputTokenNanodollars || r.ReservedNanodollars > r.BudgetNanodollars || r.Validation.Execution != "disabled" {

@@ -3,5 +3,9 @@
 !go.mod
 !go.sum
 !*.go
+!internal/
+internal/**
+!internal/*/
+!internal/**/*.go
 !Dockerfile
 !.dockerignore

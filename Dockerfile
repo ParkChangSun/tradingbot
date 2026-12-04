@@ -3,11 +3,12 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+COPY internal/ ./internal/
 RUN CGO_ENABLED=0 go build -trimpath -o /out/tradingbot . \
     && mkdir -p /out/journal
 
 FROM build AS test-build
-RUN CGO_ENABLED=0 go test -c -o /out/container.test .
+RUN CGO_ENABLED=0 go test -c -o /out/container.test ./internal/recommendation
 
 FROM debian:bookworm-slim AS runtime
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

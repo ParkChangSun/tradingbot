@@ -1,4 +1,4 @@
-package main
+package analysis
 
 import (
 	"context"
@@ -12,8 +12,8 @@ import (
 const (
 	dailyHistoryCount      = 20
 	dailyHistoryWindowDays = 120
-	dailyHistoryFeed       = "iex"
-	dailyHistoryAdjustment = "split"
+	DailyHistoryFeed       = "iex"
+	DailyHistoryAdjustment = "split"
 )
 
 // DailyBar prices are analytical float values, not amounts for order sizing.
@@ -71,7 +71,7 @@ func newHistoryRequest(symbol string, now time.Time) (HistoryRequest, error) {
 	}, nil
 }
 
-func validateHistoryRequest(req HistoryRequest) error {
+func ValidateHistoryRequest(req HistoryRequest) error {
 	if strings.TrimSpace(req.Symbol) == "" {
 		return fmt.Errorf("symbol is required")
 	}
@@ -87,7 +87,7 @@ func validateHistoryRequest(req HistoryRequest) error {
 // validateDailyBars rejects malformed input rather than sorting or filling gaps.
 // It does not prove exchange-session completeness or freshness.
 func validateDailyBars(req HistoryRequest, bars []DailyBar) ([]DailyBar, error) {
-	if err := validateHistoryRequest(req); err != nil {
+	if err := ValidateHistoryRequest(req); err != nil {
 		return nil, err
 	}
 	if len(bars) != req.Count {

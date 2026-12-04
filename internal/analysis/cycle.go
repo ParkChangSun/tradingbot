@@ -1,4 +1,4 @@
-package main
+package analysis
 
 import (
 	"context"
@@ -7,102 +7,6 @@ import (
 	"strings"
 	"time"
 )
-
-// Broker exposes only the read operations needed to build a daily snapshot.
-// Order submission is intentionally absent. Preview constraints do not constitute
-// a complete execution or risk policy.
-type Broker interface {
-	Clock(context.Context) (MarketClock, error)
-	Account(context.Context) (AccountSnapshot, error)
-	Positions(context.Context) ([]Position, error)
-	OpenOrders(context.Context) ([]OpenOrder, error)
-}
-
-type MarketClock struct {
-	Timestamp time.Time
-	IsOpen    bool
-	NextOpen  time.Time
-	NextClose time.Time
-}
-
-type AccountSnapshot struct {
-	ID             string
-	Status         string
-	Currency       string
-	BuyingPower    string
-	Equity         string
-	Cash           string
-	TradingBlocked bool
-}
-
-type Position struct {
-	AssetID           string
-	Symbol            string
-	AssetClass        string
-	Quantity          string
-	Side              string
-	MarketValue       string
-	AverageEntryPrice string
-	PortfolioWeight   string // Signed market value / account equity; calculated for AI context.
-}
-
-type OpenOrder struct {
-	ID            string
-	ClientOrderID string
-	Symbol        string
-	AssetClass    string
-	Side          string
-	Quantity      string
-	Status        string
-	SubmittedAt   time.Time
-}
-
-type DecisionAction string
-
-const (
-	DecisionHold DecisionAction = "hold"
-	DecisionBuy  DecisionAction = "buy"
-	DecisionSell DecisionAction = "sell"
-)
-
-// Decision describes directional intent only. The program's planner owns preview
-// quantities; executable order type and time-in-force remain undecided.
-type Decision struct {
-	Action                   DecisionAction `json:"action"`
-	Symbol                   string         `json:"symbol"`
-	Rationale                string         `json:"rationale"`
-	ExpectedHoldingSessions  *int           `json:"expected_holding_sessions"`
-	ReassessmentConditions   []string       `json:"reassessment_conditions"`
-	NextReviewDate           string         `json:"next_review_date"`
-	PreviousRecommendationID *string        `json:"previous_recommendation_id"`
-	ChangeExplanation        string         `json:"change_explanation"`
-	RecordID                 string         `json:"-"`
-	Usage                    *TokenUsage    `json:"-"`
-}
-
-type DecisionPolicy interface {
-	Decide(context.Context, DailySnapshot) (Decision, error)
-}
-
-// HoldPolicy is the default when AI recommendations are not enabled. It always
-// holds; neither policy has access to order submission.
-type HoldPolicy struct{}
-
-func (HoldPolicy) Decide(context.Context, DailySnapshot) (Decision, error) {
-	return Decision{
-		Action:    DecisionHold,
-		Rationale: "AI recommendations are not enabled; order submission is not implemented",
-	}, nil
-}
-
-type DailySnapshot struct {
-	Clock      MarketClock
-	Account    AccountSnapshot
-	Positions  []Position
-	OpenOrders []OpenOrder
-	History    DailyHistory
-	News       DailyNews
-}
 
 type CycleOutcome string
 
@@ -143,6 +47,9 @@ func NewDailyCycle(broker Broker, policy DecisionPolicy, marketData MarketData, 
 	}
 	return &DailyCycle{broker: broker, policy: policy, marketData: marketData, symbol: symbol}, nil
 }
+
+// Symbol returns the normalized symbol used by the cycle.
+func (c *DailyCycle) Symbol() string { return c.symbol }
 
 func (c *DailyCycle) Run(ctx context.Context) (CycleResult, error) {
 	slog.InfoContext(ctx, "analysis stage", "stage", "account_snapshot", "symbol", c.symbol)
@@ -197,7 +104,7 @@ func (c *DailyCycle) Run(ctx context.Context) (CycleResult, error) {
 	if err != nil {
 		return CycleResult{}, fmt.Errorf("validate daily history: %w", err)
 	}
-	result.Snapshot.History = DailyHistory{Symbol: c.symbol, Feed: dailyHistoryFeed, Adjustment: dailyHistoryAdjustment, Bars: bars}
+	result.Snapshot.History = DailyHistory{Symbol: c.symbol, Feed: DailyHistoryFeed, Adjustment: DailyHistoryAdjustment, Bars: bars}
 
 	slog.InfoContext(ctx, "market history ready", "symbol", c.symbol, "bars", len(bars))
 	slog.InfoContext(ctx, "analysis stage", "stage", "news", "symbol", c.symbol)
@@ -216,7 +123,7 @@ func (c *DailyCycle) Run(ctx context.Context) (CycleResult, error) {
 	if err != nil {
 		return CycleResult{}, fmt.Errorf("make trading decision: %w", err)
 	}
-	if err := validateDecision(decision); err != nil {
+	if err := ValidateDecision(decision); err != nil {
 		return CycleResult{}, fmt.Errorf("invalid trading decision: %w", err)
 	}
 	result.Decision = decision
@@ -232,7 +139,8 @@ func (c *DailyCycle) Run(ctx context.Context) (CycleResult, error) {
 	return result, nil
 }
 
-func validateDecision(decision Decision) error {
+// ValidateDecision checks the action and the symbol required for directional intent.
+func ValidateDecision(decision Decision) error {
 	switch decision.Action {
 	case DecisionHold:
 		return nil

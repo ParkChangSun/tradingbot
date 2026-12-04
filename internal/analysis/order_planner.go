@@ -1,4 +1,4 @@
-package main
+package analysis
 
 import (
 	"context"
@@ -17,11 +17,11 @@ type PlannerLimits struct {
 	QuoteMaxAgeSeconds int64           `json:"quote_max_age_seconds"`
 }
 
-func defaultPlannerLimits() PlannerLimits {
+func DefaultPlannerLimits() PlannerLimits {
 	return PlannerLimits{MaxPositionWeight: decimal.RequireFromString("0.10"), MaxInvestedWeight: decimal.RequireFromString("0.80"), MaxOrderWeight: decimal.RequireFromString("0.02"), QuoteMaxAgeSeconds: 60}
 }
 
-func (l PlannerLimits) validate() error {
+func (l PlannerLimits) Validate() error {
 	one := decimal.NewFromInt(1)
 	for _, v := range []decimal.Decimal{l.MaxPositionWeight, l.MaxInvestedWeight, l.MaxOrderWeight} {
 		if !v.IsPositive() || v.GreaterThan(one) {
@@ -86,9 +86,9 @@ func (p *OrderPlan) check(name string, passed bool, detail string) bool {
 // Refresh after the AI returns. Never size against its potentially older snapshot.
 // Quote collection is followed by the broker clock to measure age at completion.
 // The sequential reads are not an atomic account snapshot or an execution gate.
-func refreshOrderPlan(ctx context.Context, broker Broker, quotes QuoteSource, d Decision, symbol, accountID string, limits PlannerLimits) (OrderPlan, error) {
+func RefreshOrderPlan(ctx context.Context, broker Broker, quotes QuoteSource, d Decision, symbol, accountID string, limits PlannerLimits) (OrderPlan, error) {
 	plan := emptyOrderPlan(limits)
-	if err := limits.validate(); err != nil {
+	if err := limits.Validate(); err != nil {
 		return plan, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -157,7 +157,7 @@ func planOrder(d Decision, symbol, accountID string, snapshot DailySnapshot, quo
 		plan.ReferenceTime = &snapshot.Clock.Timestamp
 		plan.MarketOpen = &snapshot.Clock.IsOpen
 	}
-	if !plan.check("limits", limits.validate() == nil, "operator weights must satisfy 0 < order <= position <= invested <= 1; quote age must be positive") {
+	if !plan.check("limits", limits.Validate() == nil, "operator weights must satisfy 0 < order <= position <= invested <= 1; quote age must be positive") {
 		return plan
 	}
 	if d.Action == DecisionHold {
@@ -222,7 +222,7 @@ func planOrder(d Decision, symbol, accountID string, snapshot DailySnapshot, quo
 		}
 	}
 	plan.Quote = &quote
-	if !plan.check("quote_identity", quote.Symbol == symbol && quote.Feed == dailyHistoryFeed, "quote must match configured symbol and IEX feed") {
+	if !plan.check("quote_identity", quote.Symbol == symbol && quote.Feed == DailyHistoryFeed, "quote must match configured symbol and IEX feed") {
 		return plan
 	}
 	if !plan.check("quote_age", !snapshot.Clock.Timestamp.IsZero() && !quote.Timestamp.IsZero() && !quote.Timestamp.After(snapshot.Clock.Timestamp) && snapshot.Clock.Timestamp.Sub(quote.Timestamp) <= time.Duration(limits.QuoteMaxAgeSeconds)*time.Second, "quote must not be future-dated or older than configured maximum age") {
