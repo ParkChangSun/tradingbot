@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/park/tradingbot/internal/analysis"
 	"github.com/park/tradingbot/internal/recommendation"
@@ -20,6 +21,11 @@ const (
 )
 
 type Config struct {
+	CollectionInterval      time.Duration
+	ReviewInterval          time.Duration
+	NewsDelay               time.Duration
+	NoteMaxAge              time.Duration
+	MonthlyBudget           int64
 	APIKey                  string
 	APISecret               string
 	TradingSymbol           string
@@ -51,6 +57,36 @@ func loadConfig() (Config, error) {
 	}
 
 	var validationErrors []error
+	for _, setting := range []struct {
+		name     string
+		target   *time.Duration
+		fallback time.Duration
+	}{
+		{"COLLECTION_INTERVAL", &config.CollectionInterval, time.Hour},
+		{"AI_REVIEW_INTERVAL", &config.ReviewInterval, 6 * time.Hour},
+		{"NEWS_FEED_DELAY", &config.NewsDelay, 15 * time.Minute},
+		{"NOTE_MAX_REVIEW_INTERVAL", &config.NoteMaxAge, 7 * 24 * time.Hour},
+	} {
+		*setting.target = setting.fallback
+		if raw := os.Getenv(setting.name); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d < 0 || (d == 0 && setting.name != "NEWS_FEED_DELAY") {
+				validationErrors = append(validationErrors, fmt.Errorf("invalid duration for %s", setting.name))
+			} else {
+				*setting.target = d
+			}
+		}
+	}
+	config.MonthlyBudget = 3000000000
+	if raw := os.Getenv("OPENAI_MONTHLY_BUDGET_USD"); raw != "" {
+		n, err := parseCycleBudget(raw)
+		if err != nil {
+			validationErrors = append(validationErrors, fmt.Errorf("invalid OPENAI_MONTHLY_BUDGET_USD"))
+		} else {
+			config.MonthlyBudget = n
+		}
+	}
+
 	for _, setting := range []struct {
 		name   string
 		target *decimal.Decimal

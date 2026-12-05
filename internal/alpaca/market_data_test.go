@@ -318,3 +318,31 @@ func TestMarketDataReportsBodyFailures(t *testing.T) {
 		t.Fatalf("error=%v closed=%t", err, body.closed)
 	}
 }
+
+func TestCompletedHourlyBarsUseEarlyCloseCalendar(t *testing.T) {
+	now := time.Date(2026, 11, 27, 20, 44, 0, 0, time.UTC)
+	calls := 0
+	m, err := NewMarketData("fake", "secret", &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch r.URL.Path {
+		case "/v2/stocks/bars":
+			q := r.URL.Query()
+			if q.Get("timeframe") != "1Hour" || q.Get("end") != "2026-11-27T19:59:59Z" || q.Get("feed") != "iex" {
+				t.Fatal(q)
+			}
+			return httpResponse(200, `{"bars":{"AAPL":[{"t":"2026-11-27T18:00:00Z","o":100,"h":101,"l":99,"c":100,"v":123},{"t":"2026-11-27T14:00:00Z","o":100,"h":101,"l":99,"c":100,"v":456}]}}`), nil
+		case "/v2/calendar":
+			return httpResponse(200, `[{"date":"2026-11-27","open":"09:30","close":"13:00"}]`), nil
+		default:
+			t.Fatal(r.URL.Path)
+			return nil, nil
+		}
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bars, err := m.Hourly(context.Background(), "AAPL", now)
+	if err != nil || len(bars) != 2 || bars[0].Session != "premarket_regular" || bars[1].Session != "after_hours" || bars[1].Volume != 123 || calls != 2 {
+		t.Fatalf("bars=%v calls=%d err=%v", bars, calls, err)
+	}
+}

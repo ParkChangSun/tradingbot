@@ -80,15 +80,22 @@ func (p *OpenAIPolicy) requestBody(input RecommendationContext) ([]byte, int64, 
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("encode AI context: %w", err)
 	}
+	instructions := recommendationInstructions
+	schema := recommendationSchema()
+	if input.Snapshot.Batch {
+		instructions = batchInstructions
+		schema["required"] = append(append([]string(nil), recommendationFields...), "review")
+		schema["properties"].(map[string]any)["review"] = reviewSchema()
+	}
 	request := map[string]any{
 		"model": p.model, "store": false, "service_tier": "default", "truncation": "disabled",
 		"max_output_tokens": maxAIOutputTokens, "reasoning": map[string]string{"effort": "low"},
 		"tools": []any{}, "tool_choice": "none",
 		"input": []map[string]string{
-			{"role": "developer", "content": recommendationInstructions},
+			{"role": "developer", "content": instructions},
 			{"role": "user", "content": string(contextJSON)},
 		},
-		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "trading_recommendation", "strict": true, "schema": recommendationSchema()}},
+		"text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "trading_recommendation", "strict": true, "schema": schema}},
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -114,6 +121,20 @@ func (p *OpenAIPolicy) prepareRequest(input RecommendationContext) (Recommendati
 			return input, body, upper, reserved, err
 		}
 		news := &input.Snapshot.News
+		if input.Snapshot.Batch || input.Snapshot.Unranked {
+			// Keep summaries with their source. Unprocessed items stay pending on disk.
+			if len(news.Articles) > 1 {
+				news.Articles = news.Articles[:len(news.Articles)-1]
+				news.OmittedArticles++
+				news.Limited = true
+				continue
+			}
+			if n := len(input.Snapshot.Notes); n > 0 && (n > 1 || len(news.Articles) > 0) {
+				input.Snapshot.Notes = input.Snapshot.Notes[:n-1]
+				continue
+			}
+			return input, body, upper, reserved, err
+		}
 		if !news.SummariesOmitted {
 			changed := false
 			for i := range news.Articles {
@@ -180,12 +201,17 @@ func (p *OpenAIPolicy) Decide(ctx context.Context, snapshot analysis.DailySnapsh
 		Status: "reserved", Validation: ExecutionDisabled("pending", snapshot),
 		BudgetNanodollars: p.budgetNanodollars, ReservedNanodollars: reserved, InputTokenUpperBound: upper,
 	}
+	if input.Snapshot.Batch {
+		record.PromptVersion = "news-batch-v1"
+	} else {
+		record.PromptVersion = "assessment-v1"
+	}
 	// Persist the reservation first. If a process dies or a timeout occurs, this
 	// remains potentially billed; it is never automatically retried or refunded.
 	if err := p.journal.Save(record); err != nil {
 		return analysis.Decision{}, fmt.Errorf("reserve recommendation journal: %w", err)
 	}
-	d, usage, err := p.generate(ctx, body, upper)
+	d, usage, err := p.generate(ctx, body, upper, input.Snapshot.Batch)
 	record.Usage = usage
 	if err != nil {
 		record.Status = "failed"
@@ -193,7 +219,13 @@ func (p *OpenAIPolicy) Decide(ctx context.Context, snapshot analysis.DailySnapsh
 		record.Validation = ExecutionDisabled("failed", snapshot)
 	} else {
 		record.Recommendation = &d
-		if err = validateRecommendation(d, input); err != nil {
+		if err = validateRecommendation(d, input); err == nil && input.Snapshot.Batch {
+			err = validateBatch(d, input.Snapshot)
+		}
+		if err != nil {
+			if input.Snapshot.Batch {
+				err = errors.Join(ErrInvalidBatch, err)
+			}
 			record.Status = "invalid"
 			record.Failure = err.Error()
 			record.Validation = ExecutionDisabled("invalid", snapshot)
@@ -203,7 +235,7 @@ func (p *OpenAIPolicy) Decide(ctx context.Context, snapshot analysis.DailySnapsh
 		}
 	}
 	if saveErr := p.journal.Save(record); saveErr != nil {
-		return analysis.Decision{}, errors.Join(err, fmt.Errorf("save recommendation journal: %w", saveErr))
+		return analysis.Decision{}, fmt.Errorf("save recommendation journal: %w", saveErr)
 	}
 	if err != nil {
 		return analysis.Decision{}, err
@@ -229,7 +261,7 @@ type openAIResponse struct {
 	} `json:"output"`
 }
 
-func (p *OpenAIPolicy) generate(ctx context.Context, body []byte, upper int64) (analysis.Decision, *analysis.TokenUsage, error) {
+func (p *OpenAIPolicy) generate(ctx context.Context, body []byte, upper int64, batch bool) (analysis.Decision, *analysis.TokenUsage, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, openAIResponsesURL, bytes.NewReader(body))
 	if err != nil {
 		return analysis.Decision{}, nil, fmt.Errorf("build OpenAI request: %w", err)
@@ -312,6 +344,24 @@ func (p *OpenAIPolicy) generate(ctx context.Context, body []byte, upper int64) (
 	if len(texts) != 1 || usage == nil {
 		return analysis.Decision{}, usage, ErrAIResponse
 	}
-	d, err := decodeRecommendation([]byte(texts[0]))
+	d, err := decodeDecision([]byte(texts[0]), batch)
+	if err != nil && batch {
+		err = errors.Join(ErrInvalidBatch, err)
+	}
 	return d, usage, err
 }
+
+// UnrankedAssessment may use the remainder of this cycle's allowance after a
+// billed but invalid review. Unknown-usage transport failures are never retried.
+func (p *OpenAIPolicy) UnrankedAssessment(ctx context.Context, s analysis.DailySnapshot, remaining int64) (analysis.Decision, error) {
+	if remaining <= 0 {
+		return analysis.Decision{}, ErrAIBudget
+	}
+	fallback := *p
+	fallback.budgetNanodollars = remaining
+	s.Batch = false
+	s.Unranked = true
+	return fallback.Decide(ctx, s)
+}
+
+var ErrInvalidBatch = errors.New("invalid batch review")

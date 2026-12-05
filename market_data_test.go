@@ -73,12 +73,12 @@ func TestCycleMarketDataGuardsAndFailures(t *testing.T) {
 			if tt.badData {
 				data.bars = []analysis.DailyBar{}
 			}
-			policy := &fakePolicy{decision: analysis.Decision{Action: analysis.DecisionHold}}
-			cycle, err := analysis.NewDailyCycle(broker, policy, data, "AAPL")
+
+			cycle, err := analysis.NewCollector(broker, data, "AAPL")
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := cycle.Run(context.Background())
+			result, err := cycle.CollectMarket(context.Background())
 			if tt.fail && !errors.Is(err, sentinel) {
 				t.Fatalf("error=%v", err)
 			}
@@ -88,8 +88,8 @@ func TestCycleMarketDataGuardsAndFailures(t *testing.T) {
 			if tt.wantCalls == 0 && (err != nil || len(result.Snapshot.History.Bars) != 0) {
 				t.Fatalf("result=%v error=%v", result, err)
 			}
-			if data.calls != tt.wantCalls || policy.calls != 0 {
-				t.Fatalf("data calls=%d policy calls=%d", data.calls, policy.calls)
+			if data.calls != tt.wantCalls {
+				t.Fatalf("data calls=%d", data.calls)
 			}
 		})
 	}
@@ -102,7 +102,7 @@ func TestCycleValidatesMarketDataDependencies(t *testing.T) {
 	}{
 		{nil, "AAPL", "market data"}, {&fakeMarketData{}, " ", "symbol"},
 	} {
-		_, err := analysis.NewDailyCycle(&fakeBroker{}, analysis.HoldPolicy{}, tt.data, tt.symbol)
+		_, err := analysis.NewCollector(&fakeBroker{}, tt.data, tt.symbol)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Fatalf("error=%v", err)
 		}
@@ -112,19 +112,19 @@ func TestCycleValidatesMarketDataDependencies(t *testing.T) {
 func TestCycleRequestsHistoryUsingBrokerClock(t *testing.T) {
 	now := time.Date(2026, 10, 30, 2, 0, 0, 0, time.UTC)
 	data := &fakeMarketData{}
-	policy := &fakePolicy{decision: analysis.Decision{Action: analysis.DecisionHold}}
-	cycle, err := analysis.NewDailyCycle(&fakeBroker{clock: analysis.MarketClock{Timestamp: now}}, policy, data, " brk.b ")
+
+	cycle, err := analysis.NewCollector(&fakeBroker{clock: analysis.MarketClock{Timestamp: now}}, data, " brk.b ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := cycle.Run(context.Background())
+	result, err := cycle.CollectMarket(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if data.calls != 1 || data.request.Symbol != "BRK.B" || data.request.Cutoff.UTC().Format(time.RFC3339) != "2026-10-29T04:00:00Z" {
 		t.Fatalf("calls=%d request=%v", data.calls, data.request)
 	}
-	history := policy.snapshot.History
+	history := result.Snapshot.History
 	if history.Symbol != "BRK.B" || history.Feed != "iex" || history.Adjustment != "split" || len(history.Bars) != 20 || !history.Bars[0].Timestamp.Before(history.Bars[19].Timestamp) || !result.DryRun {
 		t.Fatalf("result=%v", result)
 	}

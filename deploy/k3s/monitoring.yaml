@@ -1,0 +1,13 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tradingbot
+  labels:
+    release: obs
+spec:
+  selector:
+    matchLabels:
+      app: tradingbot
+  endpoints:
+    - port: metrics
+      interval: 60s

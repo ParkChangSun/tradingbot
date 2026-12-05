@@ -34,16 +34,18 @@ func runScheduled(ctx context.Context, interval time.Duration, cycle func(contex
 			return nil
 		}
 		started := time.Now()
-		slog.InfoContext(ctx, "analysis cycle started")
-		err := cycle(ctx)
+		cycleCtx := context.WithValue(ctx, cycleKey{}, started.UTC().Format(time.RFC3339Nano))
+		logger := slog.With("cycle_id", cycleID(cycleCtx))
+		logger.Info("analysis cycle started")
+		err := cycle(cycleCtx)
 		if ctx.Err() != nil {
 			slog.Info("analysis service stopped")
 			return nil
 		}
 		if err != nil {
-			slog.ErrorContext(ctx, "analysis cycle failed", "error", err, "duration", time.Since(started))
+			logger.Error("analysis cycle failed", "error_type", fmt.Sprintf("%T", err), "duration", time.Since(started))
 		} else {
-			slog.InfoContext(ctx, "analysis cycle completed", "duration", time.Since(started))
+			logger.Info("analysis cycle completed", "duration", time.Since(started))
 		}
 		slog.InfoContext(ctx, "analysis waiting", "next_run", time.Now().Add(interval).UTC().Format(time.RFC3339))
 		if err := wait(ctx, interval); err != nil {

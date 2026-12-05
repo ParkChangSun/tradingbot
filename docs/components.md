@@ -1,15 +1,25 @@
-# Key components and data flow
+# Components and data flow
 
-A cycle reads the market clock, account, positions, and open orders. A trading-blocked account stops further analysis. Otherwise the cycle collects and validates daily bars and symbol news, passes the snapshot to the configured decision policy, and reports the result. Closed market hours do not prevent read-only analysis. Collection or validation errors fail the cycle; the scheduler logs the failure and waits for the next attempt.
+## Collection
 
-## Market data and news
+The collector reads clock, account, positions, and open orders each cycle. A trading-blocked account stops market analysis. Daily history contains 20 split-adjusted IEX bars in USD ending before today's New York date. Hourly history contains up to eight completed IEX bars from the last 14 days. The bot preserves provider timestamps and volume and uses the trading calendar for session boundaries, including early closes. An hour spanning the market open or close has a mixed-session label. Missing bars are never synthesized.
 
-The history request uses 20 daily IEX bars, split-adjusted in USD, from the previous 120 calendar days. The cutoff is midnight in New York at the start of the broker clock's date, so today's bar is excluded. The application validates the returned bars, but does not prove every expected exchange session is present or archive a reproducible historical dataset.
+## News and reporting
 
-News covers the 24 hours ending at the broker clock time. The API filters by update time; older articles updated in that window can appear. The application fetches at most 11 results and retains up to 10 distinct articles, with a flag when the raw fetch reaches the extra result. Invalid data or access failures fail the cycle instead of triggering a fallback.
+The first lookup covers the 24 hours ending at the configured feed cutoff. Subsequent lookups start at the last covered cutoff. SDK pagination, bounded daily windows, and splitting dense windows keep a single request bounded. The collector validates identity, URL, symbol, and timestamps before recording a window. Repeated IDs at inclusive boundaries are ignored unless their update time advances. A failed window is retried. A news outage still produces a local report when market and account data are available.
 
-## Recommendations and previews
+The private cycle state contains the newest version of each collected story, pending status, exclusion reasons, active notes, and the next review time. Atomic replacement and an exclusive writer lock protect restart state. Original source IDs, summaries and links remain available locally. Disk use grows with collected stories and journal records.
 
-The hold policy makes no OpenAI calls. The optional OpenAI policy sends account, price, news, and previous recommendation context, validates the structured response, and records the request and outcome in a local journal. Input-size and per-cycle cost bounds are enforced; news may be reduced to fit, with omissions recorded. Credentials are excluded from model input and journal records.
+## AI and spending
 
-For buy or sell intent, the planner refreshes account state and obtains a current quote before calculating a whole-share preview. Its default limits are long-only, cash-funded, no open orders, 10% maximum position weight, 80% maximum invested weight, and 2% maximum order weight. Stale or missing quotes block planning. A hold requires no refreshed quote. The report distinguishes preview, blocked, no-trade, unavailable, and not-requested outcomes; none can submit an order. Execution safeguards, reconciliation, and recovery remain future work.
+A single structured review call groups the supplied articles by event, ranks material changes and produces a recommendation. It can update or retire active notes. New substantive notes require source IDs and a supporting excerpt checked against the article. Due notes are supplied first. The program constrains each review time to the configured maximum. Items omitted for size remain eligible for later windows. Failed reviews leave articles pending. The report can show recent unranked articles. After an invalid structured review with known usage the bot may request an unranked assessment within the remaining allowance.
+
+The program bounds the serialized AI request conservatively. A batch removes whole articles before discarding their summaries, keeps the account and market snapshot, and trims background notes as necessary. A single item that cannot fit causes deferral. Each HTTP attempt requires a persisted reservation. UTC monthly accounting includes reservations with unknown usage and uses the recorded uncached cost bound once usage is known. The stored rate table applies to the approved model and service tier. Journal validation runs when loading historical records. The monthly limit applies to the bot using this volume.
+
+## Dry-run previews
+
+For buy or sell intent, the planner refreshes account state and obtains a quote before calculating a whole-share preview. Defaults are long-only, cash-funded, no open orders, 10% maximum position weight, 80% maximum invested weight, and 2% maximum order weight. Stale or missing quotes block planning. Holds require no refreshed quote. Portfolio data and the resulting plan stay in the private report.
+
+## Monitoring
+
+The process serves Prometheus text metrics at `/metrics` on port 9090. Metrics expose timestamps, bounded outcome labels, pending count and age inputs, and monthly spend and ceiling. The dashboard derives ages using Prometheus time. A zero timestamp means an operation has not yet succeeded. Application logs use JSON. The Kubernetes Service is internal to the cluster.

@@ -54,7 +54,30 @@ type OpenOrder struct {
 	SubmittedAt   time.Time
 }
 
+type HourBar struct {
+	DailyBar
+	Session string
+}
+type EventNote struct {
+	Key, Fact, Evidence string
+	Sources             []int
+	Updated, Review     time.Time
+}
+type ReviewItem struct {
+	Evidence    string `json:"evidence"`
+	Key         string `json:"key"`
+	IDs         []int  `json:"ids"`
+	Disposition string `json:"disposition"`
+	Fact        string `json:"fact"`
+	ReviewAt    string `json:"review_at"`
+}
 type DailySnapshot struct {
+	Unranked   bool        `json:"unranked,omitempty"`
+	Batch      bool        `json:"batch,omitempty"`
+	Hourly     []HourBar   `json:"hourly,omitempty"`
+	Notes      []EventNote `json:"notes,omitempty"`
+	NewsStatus string      `json:"news_status,omitempty"`
+
 	Clock      MarketClock
 	Account    AccountSnapshot
 	Positions  []Position

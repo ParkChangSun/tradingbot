@@ -95,7 +95,9 @@ func (j FileRecommendationJournal) Latest(accountID string, symbols []string) (m
 		}
 		old := latest[record.Symbol]
 		if old == nil || record.CreatedAt.After(old.CreatedAt) || (record.CreatedAt.Equal(old.CreatedAt) && record.ID > old.ID) {
-			latest[record.Symbol] = &PreviousRecommendation{ID: record.ID, CreatedAt: record.CreatedAt, Model: record.Model, PromptVersion: record.PromptVersion, Decision: *record.Recommendation}
+			decision := *record.Recommendation
+			decision.Review = nil // Event context is supplied from the active note store.
+			latest[record.Symbol] = &PreviousRecommendation{ID: record.ID, CreatedAt: record.CreatedAt, Model: record.Model, PromptVersion: record.PromptVersion, Decision: decision}
 		}
 	}
 	return latest, nil
@@ -128,7 +130,7 @@ func validateJournalRecord(r RecommendationRecord) error {
 	id, err := hex.DecodeString(r.ID)
 	// Keep pre-planner recommendations readable; their original context and
 	// validation messages are historical facts, not the current program policy.
-	knownPrompt := r.PromptVersion == "loss-aware-v1" || r.PromptVersion == "loss-aware-v2" || r.PromptVersion == promptVersion
+	knownPrompt := r.PromptVersion == "loss-aware-v1" || r.PromptVersion == "loss-aware-v2" || r.PromptVersion == "assessment-v1" || r.PromptVersion == "news-batch-v1" || r.PromptVersion == promptVersion
 	if err != nil || len(id) != 16 || r.Version != 1 || r.CreatedAt.IsZero() || r.AccountID == "" || r.Symbol == "" || r.Input.Symbol != r.Symbol || r.Input.Snapshot.Account.ID != r.AccountID || r.Model != ApprovedModel || !knownPrompt {
 		return fmt.Errorf("corrupt or unsupported recommendation journal record")
 	}
@@ -145,6 +147,11 @@ func validateJournalRecord(r RecommendationRecord) error {
 	case "validated":
 		if r.Recommendation == nil || r.Usage == nil || r.Usage.InputTokens > r.InputTokenUpperBound || r.Validation.Recommendation != "valid" {
 			return fmt.Errorf("validated journal record has no recommendation")
+		}
+		if r.Input.Snapshot.Batch {
+			if err := validateBatch(*r.Recommendation, r.Input.Snapshot); err != nil {
+				return fmt.Errorf("corrupt batch review: %w", err)
+			}
 		}
 		if err := validateRecommendation(*r.Recommendation, r.Input); err != nil {
 			return fmt.Errorf("corrupt journal recommendation: %w", err)
@@ -205,4 +212,64 @@ func (j FileRecommendationJournal) Save(record RecommendationRecord) (err error)
 		return fmt.Errorf("open journal directory for sync: %w", err)
 	}
 	return errors.Join(d.Sync(), d.Close())
+}
+
+// MonthlyJournal runs under the service's exclusive volume lock. A durable
+// reservation remains charged when the provider's usage is unknown.
+type MonthlyJournal struct {
+	FileRecommendationJournal
+	Limit int64
+}
+
+var ErrMonthlyBudget = errors.New("monthly AI budget exhausted")
+
+func (j MonthlyJournal) Spent(now time.Time) (int64, error) {
+	dirs, err := os.ReadDir(j.Directory)
+	if err != nil {
+		return 0, err
+	}
+	month := now.UTC().Format("2006-01")
+	var total int64
+	for _, dir := range dirs {
+		if !dir.IsDir() || len(dir.Name()) != 64 {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(j.Directory, dir.Name()))
+		if err != nil {
+			return 0, err
+		}
+		for _, entry := range entries {
+			if filepath.Ext(entry.Name()) != ".json" {
+				continue
+			}
+			record, err := readRecommendationRecord(filepath.Join(j.Directory, dir.Name(), entry.Name()))
+			if err != nil {
+				return 0, err
+			}
+			if record.ID+".json" != entry.Name() || filepath.Base(j.accountDirectory(record.AccountID)) != dir.Name() {
+				return 0, fmt.Errorf("monthly journal identity mismatch")
+			}
+			if record.CreatedAt.UTC().Format("2006-01") != month {
+				continue
+			}
+			cost := record.ReservedNanodollars
+			if record.Usage != nil {
+				cost = record.Usage.CostUpperNanodollars
+			}
+			total += cost
+		}
+	}
+	return total, nil
+}
+func (j MonthlyJournal) Save(r RecommendationRecord) error {
+	if r.Status == "reserved" {
+		spent, err := j.Spent(r.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if r.ReservedNanodollars > j.Limit-spent {
+			return ErrMonthlyBudget
+		}
+	}
+	return j.FileRecommendationJournal.Save(r)
 }

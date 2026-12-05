@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -9,7 +10,7 @@ import (
 	"time"
 )
 
-const MaxNewsArticles = 10
+var ErrDenseNews = errors.New("news interval exceeds bounded collection size")
 
 type NewsRequest struct {
 	Symbol     string
@@ -50,12 +51,9 @@ func ValidateNewsRequest(req NewsRequest) error {
 
 // Reject invalid provider data instead of silently treating collection failure as no news.
 // Keep the newest revision of each ID and order by update time with an ID tie-break.
-func validateNews(req NewsRequest, articles []NewsArticle) (DailyNews, error) {
+func ValidateNews(req NewsRequest, articles []NewsArticle) (DailyNews, error) {
 	if err := ValidateNewsRequest(req); err != nil {
 		return DailyNews{}, err
-	}
-	if len(articles) > MaxNewsArticles+1 {
-		return DailyNews{}, fmt.Errorf("news response exceeds article limit")
 	}
 	result := DailyNews{Symbol: req.Symbol, Source: "alpaca_news", Start: req.Start, End: req.End, Articles: []NewsArticle{}}
 	byID := make(map[int]NewsArticle)
@@ -86,11 +84,5 @@ func validateNews(req NewsRequest, articles []NewsArticle) (DailyNews, error) {
 		}
 		return 0
 	})
-	// An extra raw result indicates the bounded fetch may not cover the interval,
-	// even when duplicates reduce the final unique count.
-	result.Limited = len(articles) > MaxNewsArticles
-	if len(result.Articles) > MaxNewsArticles {
-		result.Articles = result.Articles[:MaxNewsArticles]
-	}
 	return result, nil
 }

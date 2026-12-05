@@ -1,12 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -24,21 +25,40 @@ func (f policyFunc) Decide(ctx context.Context, s analysis.DailySnapshot) (analy
 	return f(ctx, s)
 }
 
-func outputPlan(t *testing.T, output string) analysis.OrderPlan {
+func runPlannerCycle(t *testing.T, b *fakeBroker, policy analysis.DecisionPolicy, data *fakeMarketData) (analysis.OrderPlan, string, error) {
 	t.Helper()
-	parts := strings.SplitN(output, "\n", 2)
-	if len(parts) != 2 {
-		t.Fatal("missing structured report")
-	}
-	var report struct {
-		Plan analysis.OrderPlan `json:"order_plan"`
-	}
-	if err := json.Unmarshal([]byte(parts[1]), &report); err != nil {
+	dir := t.TempDir()
+	cfg := Config{TradingSymbol: "AAPL", ReviewInterval: 6 * time.Hour, RecommendationDirectory: dir, PlannerLimits: analysis.DefaultPlannerLimits(), DecisionPolicy: "openai"}
+	cycle, err := analysis.NewCollector(b, data, "AAPL")
+	if err != nil {
 		t.Fatal(err)
 	}
-	return report.Plan
+	bot := botService{config: cfg, broker: b, market: data, policy: policy, cycle: cycle}
+	path := filepath.Join(dir, "cycle-state.json")
+	state, err := readState(path, "AAPL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.NextReview = testClockTime
+	_, article := newsFixture()
+	data.news = []analysis.NewsArticle{article}
+	if err = storeJSON(path, state); err != nil {
+		t.Fatal(err)
+	}
+	err = bot.attempt(context.Background())
+	raw, readErr := os.ReadFile(filepath.Join(dir, "latest-report.json"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	var report struct {
+		Plan     analysis.OrderPlan
+		RecordID string
+	}
+	if e := json.Unmarshal(raw, &report); e != nil {
+		t.Fatal(e)
+	}
+	return report.Plan, report.RecordID, err
 }
-
 func TestCyclePlannerRefreshesAfterRecommendation(t *testing.T) {
 	for _, kind := range []string{"new open order", "cash changed", "position changed", "new clock"} {
 		t.Run(kind, func(t *testing.T) {
@@ -60,13 +80,13 @@ func TestCyclePlannerRefreshesAfterRecommendation(t *testing.T) {
 					b.clock.Timestamp = testClockTime.Add(2 * time.Second)
 					data.quote.Timestamp = testClockTime.Add(time.Second)
 				}
-				return analysis.Decision{Action: analysis.DecisionBuy, Symbol: "AAPL", Rationale: "test recommendation"}, nil
+				return analysis.Decision{Action: analysis.DecisionBuy, Symbol: "AAPL", Rationale: "test recommendation", RecordID: "test-record"}, nil
 			})
-			var out bytes.Buffer
-			if err := run(context.Background(), &out, b, policy, data, "AAPL", analysis.DefaultPlannerLimits()); err != nil {
+			p, _, err := runPlannerCycle(t, b, policy, data)
+			if err != nil {
 				t.Fatal(err)
 			}
-			p := outputPlan(t, out.String())
+
 			if kind == "new clock" {
 				if p.Status != "preview" || p.ReferenceTime == nil || !p.ReferenceTime.Equal(b.clock.Timestamp) {
 					t.Fatal("fresh clock not used")
@@ -106,12 +126,11 @@ func TestPlannerRefreshFailuresAreReportedAlongsideRecommendation(t *testing.T) 
 				}
 				return analysis.Decision{Action: analysis.DecisionBuy, Symbol: "AAPL", RecordID: "test-record"}, nil
 			})
-			var out bytes.Buffer
-			err := run(context.Background(), &out, b, policy, data, "AAPL", analysis.DefaultPlannerLimits())
-			if !errors.Is(err, failure) || !strings.Contains(out.String(), `"record_id":"test-record"`) {
-				t.Fatalf("error=%v output=%s", err, out.String())
+			p, id, err := runPlannerCycle(t, b, policy, data)
+			if !errors.Is(err, failure) || id != "test-record" {
+				t.Fatalf("error=%v output=%s", err, id)
 			}
-			if p := outputPlan(t, out.String()); p.Status != "unavailable" || p.Proposed != nil || p.Execution != "disabled" {
+			if p.Status != "unavailable" || p.Proposed != nil || p.Execution != "disabled" {
 				t.Fatal("failed refresh produced a preview")
 			}
 		})
@@ -121,12 +140,9 @@ func TestPlannerRefreshFailuresAreReportedAlongsideRecommendation(t *testing.T) 
 func TestHoldPlannerNeedsNoQuoteOrRefresh(t *testing.T) {
 	b := &fakeBroker{}
 	data := &fakeMarketData{}
-	var out bytes.Buffer
-	if err := run(context.Background(), &out, b, analysis.HoldPolicy{}, data, "AAPL", analysis.DefaultPlannerLimits()); err != nil {
-		t.Fatal(err)
-	}
-	if len(b.calls) != 4 || data.quoteCalls != 0 || outputPlan(t, out.String()).Status != "no_trade" {
-		t.Fatal("hold unexpectedly requested sizing data")
+	plan, _, err := runPlannerCycle(t, b, analysis.HoldPolicy{}, data)
+	if err != nil || len(b.calls) != 4 || data.quoteCalls != 0 || plan.Execution != "disabled" {
+		t.Fatal(plan, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

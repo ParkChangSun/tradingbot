@@ -36,7 +36,7 @@ func TestNewsSDKPaginationAndAuthentication(t *testing.T) {
 		var next any
 		if calls == 1 {
 			next = "next"
-			if q.Get("limit") != "11" {
+			if q.Get("limit") != "50" {
 				t.Error(q.Encode())
 			}
 		} else {

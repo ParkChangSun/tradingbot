@@ -28,34 +28,34 @@ func TestValidateNews(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			a := article
 			tt.change(&a)
-			if _, err := validateNews(req, []NewsArticle{a}); err == nil {
+			if _, err := ValidateNews(req, []NewsArticle{a}); err == nil {
 				t.Fatal("invalid article accepted")
 			}
 		})
 	}
-	empty, err := validateNews(req, nil)
+	empty, err := ValidateNews(req, nil)
 	if err != nil || empty.Articles == nil || len(empty.Articles) != 0 || empty.Limited {
 		t.Fatalf("empty=%+v err=%v", empty, err)
 	}
 	old := article
 	old.UpdatedAt = req.Start
 	old.Headline = "Older revision"
-	got, err := validateNews(req, []NewsArticle{old, article})
+	got, err := ValidateNews(req, []NewsArticle{old, article})
 	if err != nil || len(got.Articles) != 1 || got.Articles[0].Headline != article.Headline {
 		t.Fatalf("dedup=%+v err=%v", got, err)
 	}
-	articles := make([]NewsArticle, MaxNewsArticles+1)
+	articles := make([]NewsArticle, 11)
 	for i := range articles {
 		articles[i] = article
 		articles[i].ID = i + 1
 	}
-	got, err = validateNews(req, articles)
-	if err != nil || !got.Limited || len(got.Articles) != MaxNewsArticles || got.Articles[0].ID != 1 {
+	got, err = ValidateNews(req, articles)
+	if err != nil || got.Limited || len(got.Articles) != 11 || got.Articles[0].ID != 1 {
 		t.Fatalf("bounded=%+v err=%v", got, err)
 	}
 	// Start and end are inclusive, and older publication with an in-window update is valid.
 	article.UpdatedAt = req.Start
-	if _, err = validateNews(req, []NewsArticle{article}); err != nil {
+	if _, err = ValidateNews(req, []NewsArticle{article}); err != nil {
 		t.Fatal(err)
 	}
 }

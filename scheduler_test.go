@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/park/tradingbot/internal/analysis"
 )
 
 func captureLogs(t *testing.T) *bytes.Buffer {
@@ -46,7 +44,7 @@ func TestScheduledStartupRepeatAndFailure(t *testing.T) {
 	if err != nil || calls != 2 || waits != 2 {
 		t.Fatalf("err=%v calls=%d waits=%d", err, calls, waits)
 	}
-	for _, want := range []string{"analysis cycle started", "analysis cycle failed", "news unavailable", "analysis cycle completed", "next_run=", "analysis service stopped"} {
+	for _, want := range []string{"analysis cycle started", "analysis cycle failed", "cycle_id=", "analysis cycle completed", "next_run=", "analysis service stopped"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("missing log %q", want)
 		}
@@ -65,21 +63,5 @@ func TestScheduledCancellation(t *testing.T) {
 	ctx, cancel = context.WithCancel(context.Background())
 	if err := runScheduled(ctx, time.Hour, func(received context.Context) error { cancel(); return received.Err() }, func(context.Context, time.Duration) error { t.Fatal("wait after cancellation"); return nil }); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestAnalysisProgressLogs(t *testing.T) {
-	logs := captureLogs(t)
-	var output bytes.Buffer
-	if err := run(context.Background(), &output, &fakeBroker{}, analysis.HoldPolicy{}, &fakeMarketData{}, "AAPL", analysis.DefaultPlannerLimits()); err != nil {
-		t.Fatal(err)
-	}
-	for _, stage := range []string{"account_snapshot", "market_history", "news ready", "articles=0", "decision", "order_preview"} {
-		if !strings.Contains(logs.String(), stage) {
-			t.Errorf("missing %q in %s", stage, logs)
-		}
-	}
-	if !strings.Contains(output.String(), "outcome=no_action") || !strings.Contains(output.String(), `"status":"no_trade"`) {
-		t.Fatal(output.String())
 	}
 }

@@ -119,7 +119,7 @@ func TestNewsInputFitsWithoutRaisingBudget(t *testing.T) {
 	for _, kind := range []string{"summaries", "headlines"} {
 		t.Run(kind, func(t *testing.T) {
 			news, article := newsFixture()
-			articles := make([]analysis.NewsArticle, analysis.MaxNewsArticles)
+			articles := make([]analysis.NewsArticle, 10)
 			for i := range articles {
 				articles[i] = article
 				articles[i].ID = i + 1
@@ -192,5 +192,58 @@ func TestAIBudgetErrorsIdentifyLimit(t *testing.T) {
 		if !errors.Is(err, ErrAIBudget) || !strings.Contains(err.Error(), tt.want) {
 			t.Fatalf("err=%v", err)
 		}
+	}
+}
+
+func TestBatchReviewReservationsAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	s := aiSnapshot()
+	s.Batch = true
+	news, a := newsFixture()
+	news.Articles = []analysis.NewsArticle{a}
+	s.News = news
+	d := aiDecision()
+	d.Review = []analysis.ReviewItem{{Key: "earnings", IDs: []int{a.ID}, Disposition: "keep", Fact: a.Summary, Evidence: a.Summary, ReviewAt: testClockTime.Add(24 * time.Hour).Format(time.RFC3339)}}
+	calls := 0
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return httpResponse(200, aiResponseBody(t, d)), nil
+	})
+	journal := MonthlyJournal{FileRecommendationJournal: FileRecommendationJournal{Directory: dir}, Limit: DefaultCycleBudgetNanodollars}
+	p := mustAIPolicy(t, journal, transport)
+	if _, err := p.Decide(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	spent, err := journal.Spent(time.Now())
+	if err != nil || spent != 3000000 {
+		t.Fatalf("spend %d %v", spent, err)
+	}
+	journal.Limit = spent + 1
+	p = mustAIPolicy(t, journal, transport)
+	if _, err := p.Decide(context.Background(), s); !errors.Is(err, ErrMonthlyBudget) || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+	d.Review[0].Evidence = "invented claim"
+	if err := validateBatch(d, s); err == nil {
+		t.Fatal("invented source excerpt accepted")
+	}
+}
+
+func TestUnknownUsageReservationSurvivesRestart(t *testing.T) {
+	r := journalRecord(t, aiSnapshot(), aiDecision())
+	r.Recommendation = nil
+	r.Status = "reserved"
+	r.Usage = nil
+	j := MonthlyJournal{FileRecommendationJournal: FileRecommendationJournal{Directory: t.TempDir()}, Limit: r.ReservedNanodollars}
+	if err := j.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	restarted := MonthlyJournal{FileRecommendationJournal: j.FileRecommendationJournal, Limit: j.Limit}
+	r.ID, _ = newRecordID()
+	if err := restarted.Save(r); !errors.Is(err, ErrMonthlyBudget) {
+		t.Fatalf("over-budget reservation %v", err)
+	}
+	if spent, err := j.Spent(r.CreatedAt.UTC().AddDate(0, 1, 0)); err != nil || spent != 0 {
+		t.Fatal(spent, err)
 	}
 }

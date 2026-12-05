@@ -13,6 +13,7 @@ const (
 // Decision describes directional intent only. The program's planner owns preview
 // quantities; executable order type and time-in-force remain undecided.
 type Decision struct {
+	Review                   []ReviewItem   `json:"review,omitempty"`
 	Action                   DecisionAction `json:"action"`
 	Symbol                   string         `json:"symbol"`
 	Rationale                string         `json:"rationale"`

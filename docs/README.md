@@ -1,23 +1,54 @@
-# Trading bot project guide
+# Trading bot v1
 
-This service performs read-only analysis of one US stock symbol using Alpaca Paper Trading account data, market data, and news. It starts a cycle immediately and waits 24 hours after each completed attempt, including failures. The schedule is elapsed time, not an exchange calendar; a restart starts another cycle. SIGINT and SIGTERM cancel the active cycle or wait.
+The bot runs read-only analysis of one US stock with Alpaca Paper Trading. It collects account and market data immediately at startup, then waits one collection interval after each attempt. Closed markets still produce factual reports. Paid AI reviews require explicit opt-in. A directional recommendation can produce a dry-run preview. There is no order-submission interface.
 
-The default decision policy always holds. An optional paid OpenAI policy generates recommendations. Directional decisions can produce a dry-run order preview, but the application has no order-submission interface. Server deployment, order execution, and a dashboard are future work, not current capabilities.
+## Local setup
 
-## Running and configuration
+Copy `.env.example` to `.env`, set the Alpaca paper credentials and stock symbol, and run `docker compose up --build` or `go run .`. Both commands contact Alpaca. Existing environment variables take precedence over the local file. Keep credentials and the data volume private.
 
-Use the Go version in `go.mod`. Copy `.env.example` to `.env` and supply Alpaca Paper Trading credentials and `TRADING_SYMBOL`; then run `go run .`. Existing process environment variables take precedence over `.env`. The symbol is trimmed and uppercased. Never commit credentials or generated journals.
+| Setting | Default | Purpose |
+|---|---|---|
+| `COLLECTION_INTERVAL` | `1h` | Elapsed wait after each collection attempt |
+| `AI_REVIEW_INTERVAL` | `6h` | Earliest time between review windows, evaluated on collection |
+| `NEWS_FEED_DELAY` | `15m` | Delay applied to the news cutoff. Use `0s` for real-time news access |
+| `NOTE_MAX_REVIEW_INTERVAL` | `168h` | Maximum time before an active note is due for review |
+| `DECISION_POLICY` | `hold` | Local reports only. Use `openai` with `OPENAI_API_KEY` to enable paid reviews |
+| `OPENAI_MONTHLY_BUDGET_USD` | `3` | Shared UTC calendar-month ceiling for this data volume |
+| `OPENAI_CYCLE_BUDGET_USD` | `0.05` | Maximum AI reservation for one review cycle |
 
-`DECISION_POLICY` defaults to `hold`. Set it to `openai` and configure `OPENAI_API_KEY` to opt into paid recommendations. The example lists the approved model, per-cycle budget, and configurable preview limits. A fresh budget applies to every cycle; there is no daily or monthly cap. Recommendations and their input are saved under `.tradingbot-recommendations` in the working directory. Run only one process per journal.
+The first review window opens one review interval after initial collection. Restarts retain the review schedule. An empty review costs nothing. A local cycle records the last successful AI assessment separately from the latest observations.
 
-`docker compose up --build` runs the service with `.env` and a named volume for journals. The container is configured to restart unless stopped. The process logs stages and errors to stderr and writes a cycle summary and JSON report to stdout. A running process does not guarantee successful cycles.
+Operational logs go to stderr. The latest private report is `.tradingbot-recommendations/latest-report.json` in the working directory. The same directory holds the news checkpoint, pending stories, active notes, and per-account recommendation journals. Use one writer per persistent volume. Retain or back up the whole directory to preserve pending work and spending history. The state belongs to one symbol.
 
-## Structure
+## K3s and Grafana
 
-- Root `main.go`, `config.go`, `environment.go`, `scheduler.go`, and `report.go` wire dependencies, validate configuration, schedule cycles, and print reports.
-- `internal/analysis` defines the broker, market data, and decision boundaries; collects and validates snapshots; and produces guarded order previews.
-- `internal/alpaca` implements read-only Paper Trading account access and market data/news access through the Alpaca SDK. Its transport handles cancellation, explicit credentials, and bounded response bodies.
-- `internal/recommendation` implements the OpenAI policy, structured recommendation validation, spending bounds, and local journal. News is untrusted input, not instructions.
-- Tests alongside the code use fakes and temporary files; see [components](components.md) for cycle details and limits.
+The [K3s manifests](../deploy/k3s) provide a one-replica Recreate Deployment, persistent volume claim, internal metrics Service, ServiceMonitor, and Grafana dashboard ConfigMap. The container runs as UID 10001. The storage class must support the pod's filesystem group and file locking.
 
-Run `go vet ./...` and `go test ./...` for verification. Automated tests do not need Alpaca or OpenAI credentials or connections. A manual `go run .` makes real network requests, and OpenAI mode incurs charges.
+1. Build the image for your nodes and import it into K3s on each eligible node, or publish it in your registry and set the Deployment image. For a single node with Docker and K3s on the same host:
+
+   ```sh
+   docker build -t tradingbot:v1 .
+   docker save tradingbot:v1 | sudo k3s ctr images import -
+   ```
+
+2. Choose a namespace watched by Prometheus and the Grafana dashboard sidecar. Match the ServiceMonitor's `release` label to your Prometheus selector and the dashboard label to your sidecar configuration. Ensure Alloy's pod log discovery includes the bot namespace. Use a dedicated environment file with the required settings or provision the `tradingbot-env` Secret with your existing secret manager.
+
+   ```sh
+   kubectl -n monitoring create secret generic tradingbot-env --from-env-file=.env
+   kubectl -n monitoring apply -k deploy/k3s
+   kubectl -n monitoring rollout status deployment/tradingbot
+   ```
+
+3. Open **Trading bot** in Grafana and choose the Prometheus and Loki data sources. Verify the market refresh timestamp advances after a successful cycle and that the news check outcome is visible. In Loki, query the pod logs, for example `{namespace="monitoring",container="bot"} | json` if Alloy supplies those labels. The dashboard log panel expects `pod` and `container` labels. Adjust its selector if your Alloy configuration uses different names. Filter by `cycle_id` to correlate outcomes. Alert notifications are deferred. Full reports and holdings stay on the PVC.
+
+## Verification
+
+Run `go vet ./...` and `go test -count=1 ./...` from the repository root. Tests use fake transports and temporary data directories. Render deployment resources offline with `kubectl kustomize deploy/k3s`. To smoke-test a deployed instance, start in hold mode, inspect the private report and Grafana metrics, then restart the pod and confirm the checkpoint and queue survived. A live smoke test requires your K3s cluster and Alpaca access.
+
+See [component behavior](components.md) and [ADR 0001](adr/0001-k3s-analysis-and-news-review.md).
+
+## Starting the next development session
+
+Start with [the v1 decisions](adr/0001-k3s-analysis-and-news-review.md) and [the data flow](components.md). At the repository root, `service.go` coordinates a cycle, `collection.go` advances the news checkpoint, `review.go` runs scheduled reviews, and `state.go` persists the queue and notes. Provider adapters, analysis and preview rules, and AI request and journal validation live under `internal/`.
+
+The bot already writes a private JSON report and exposes operational status in Grafana. A human-readable portfolio and analysis view was discussed. Before building it, decide who may see balances and holdings. Alertmanager notifications are deferred.
